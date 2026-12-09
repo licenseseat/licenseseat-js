@@ -128,7 +128,7 @@
 /**
  * Validation warning
  * @typedef {Object} ValidationWarning
- * @property {string} code - Warning code (e.g., "license_expiring_soon")
+ * @property {string} code - Warning code (reserved: the server sends no warnings today)
  * @property {string} message - Human-readable warning message
  */
 
@@ -193,7 +193,7 @@
  * @typedef {Object} OfflineTokenSignature
  * @property {string} algorithm - Signature algorithm (e.g., "Ed25519")
  * @property {string} key_id - Key ID for public key lookup
- * @property {string} value - Base64URL-encoded signature value
+ * @property {string} value - Signature value: standard Base64 with padding (Base64URL is also accepted)
  */
 
 /**

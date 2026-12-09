@@ -504,6 +504,32 @@ describe("SDK lifecycle security", () => {
     expect(unrelated.getStatus().status).toBe("active");
   });
 
+  it("treats the server's 404 for an activation that is already gone as a deactivation", async () => {
+    // What the server sends when the device's activation was already removed
+    // (for example from the dashboard): the generic `not_found`, never
+    // `activation_not_found`.
+    const instance = create({ storagePrefix: "server_gone_" });
+    await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+    server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
+      HttpResponse.json({
+        error: { code: "not_found", message: "Activation not found." },
+      }, { status: 404 })
+    ));
+
+    await expect(instance.deactivate()).resolves.toMatchObject({ object: "deactivation" });
+    expect(instance.getStatus().status).toBe("inactive");
+
+    const generic = create({ storagePrefix: "generic_not_found_" });
+    await generic.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+    server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
+      HttpResponse.json({
+        error: { code: "not_found", message: "Resource not found." },
+      }, { status: 404 })
+    ));
+    await expect(generic.deactivate()).rejects.toMatchObject({ status: 404 });
+    expect(generic.getStatus().status).toBe("active");
+  });
+
   it("rejects a deactivation response for a different activation", async () => {
     const instance = create();
     await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
