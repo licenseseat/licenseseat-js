@@ -2244,7 +2244,10 @@ export class LicenseSeatSDK {
     if (!(error instanceof APIError)) return false;
     const code = apiErrorCode(error.data);
     if ([404, 410].includes(error.status)) {
+      // `not_found` is what the server sends when this device's activation
+      // is already gone; `activation_not_found` is kept for older servers.
       return [
+        "not_found",
         "activation_not_found",
         "license_not_found",
         "already_deactivated",

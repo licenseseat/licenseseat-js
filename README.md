@@ -627,11 +627,12 @@ console.log('Signature valid:', isValid);
     product_slug: 'your-product',
     plan_key: 'pro',
     mode: 'hardware_locked',
+    seat_limit: 5,          // Present when the plan has a seat limit
     fingerprint: 'install-random-id',
     iat: 1704067200,        // Issued at (Unix timestamp)
     exp: 1706659200,        // Expires at (Unix timestamp)
     nbf: 1704067200,        // Not before (Unix timestamp)
-    license_expires_at: null,
+    license_expires_at: 1735689600, // Absent (not null) when the license never expires
     kid: 'key-id-001',
     entitlements: [
       { key: 'pro', expires_at: null }
@@ -641,7 +642,7 @@ console.log('Signature valid:', isValid);
   signature: {
     algorithm: 'Ed25519',
     key_id: 'key-id-001',
-    value: 'base64url-encoded-signature'
+    value: 'base64-signature'  // Standard Base64 with padding
   },
   canonical: '{"entitlements":[...],"exp":...}'
 }
@@ -842,14 +843,17 @@ API errors follow this structure:
 ```
 
 Common error codes:
-- `unauthorized` - Invalid or missing API key
 - `license_not_found` - License key doesn't exist
-- `license_expired` - License has expired
-- `license_suspended` - License is suspended
-- `license_revoked` - License has been revoked
-- `seat_limit_reached` - No more seats available
-- `device_already_activated` - Device is already activated
-- `activation_not_found` - Activation doesn't exist (for deactivation)
+- `expired` - License has expired
+- `revoked` - License has been revoked
+- `suspended` - License is suspended
+- `not_active` - License is not active (for example pending or canceled)
+- `seat_limit_exceeded` - All seats are in use
+- `device_not_activated` - This device is not activated for the license
+- `not_found` - No activation for this device (deactivation; the SDK treats it as already deactivated)
+- `rate_limit_exceeded` - Too many requests (HTTP 429)
+
+Activating an already-activated device returns the existing activation. Authentication failures (401/403) have a flat body such as `{ "error": "invalid_token", "message": "..." }`.
 
 ---
 

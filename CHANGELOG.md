@@ -8,6 +8,19 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `deactivate()` now treats the server's `404` with code `not_found` as an
+  activation that is already gone, clears the local license and resolves. That is
+  what the server sends when the device's activation was already removed (for
+  example from the dashboard); the SDK only recognised `activation_not_found`,
+  which the server never sends, so it threw and kept the stale activation.
+- README: the error codes are the ones the server sends (`expired`, `revoked`,
+  `suspended`, `not_active`, `seat_limit_exceeded`, ...), not `license_expired`,
+  `seat_limit_reached` or `device_already_activated`; the offline token example
+  shows `seat_limit`, omits `license_expires_at` when there is none, and its
+  signature is standard Base64.
+
 ## [0.5.1] - 2026-11-06
 
 ### Security
