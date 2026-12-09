@@ -518,6 +518,16 @@ describe("SDK lifecycle security", () => {
 
     await expect(instance.deactivate()).resolves.toMatchObject({ object: "deactivation" });
     expect(instance.getStatus().status).toBe("inactive");
+
+    const generic = create({ storagePrefix: "generic_not_found_" });
+    await generic.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+    server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
+      HttpResponse.json({
+        error: { code: "not_found", message: "Resource not found." },
+      }, { status: 404 })
+    ));
+    await expect(generic.deactivate()).rejects.toMatchObject({ status: 404 });
+    expect(generic.getStatus().status).toBe("active");
   });
 
   it("rejects a deactivation response for a different activation", async () => {
