@@ -24,6 +24,7 @@
  * @property {boolean} [telemetryEnabled=true] - Enable bounded platform telemetry on POST requests; assess applicable privacy obligations
  * @property {boolean} [browserHighEntropyTelemetryEnabled=false] - Explicitly request platformVersion, architecture, and model through Chromium UA Client Hints without delaying licensing requests
  * @property {number} [heartbeatInterval=300000] - Interval in ms between automatic heartbeats (default: 5 minutes, set 0 to disable)
+ * @property {string} [softwareVersion] - Explicit software version for license decisions, sent even with telemetry disabled
  * @property {string} [appVersion] - User-provided app version string, sent as app_version in telemetry
  * @property {string} [appBuild] - User-provided app build identifier, sent as app_build in telemetry
  * @property {number} [requestTimeoutMs=15000] - Per-attempt network timeout in milliseconds
@@ -65,8 +66,9 @@
  * Deactivation response from the API
  * @typedef {Object} DeactivationResponse
  * @property {string} object - Object type ("deactivation")
- * @property {number} activation_id - The deactivated activation ID
- * @property {string} deactivated_at - ISO8601 timestamp of deactivation
+ * @property {string|number} activation_id - Activation ID, or "unknown" when unavailable
+ * @property {string} deactivated_at - ISO8601 deactivation time, or local observation time if already gone
+ * @property {boolean} [already_deactivated] - The server reported this activation was already absent or inactive
  */
 
 /**
@@ -107,6 +109,8 @@
  * Entitlement object
  * @typedef {Object} Entitlement
  * @property {string} key - Unique entitlement key
+ * @property {string} [minimum_version] - Inclusive software version floor for updates
+ * @property {string} [below_version] - Exclusive software version ceiling for updates
  * @property {string|null} expires_at - ISO8601 expiration timestamp (null for perpetual)
  * @property {Object|null} metadata - Additional metadata
  */
@@ -116,6 +120,7 @@
  * @typedef {Object} ValidationResult
  * @property {boolean} valid - Whether the license is valid
  * @property {boolean} [offline] - Whether this was an offline validation
+ * @property {string} [offline_expires_at] - Earlier of the token and local offline deadline (ISO 8601)
  * @property {string} [code] - Machine-readable reason code (when invalid)
  * @property {string} [message] - Human-readable message (when invalid)
  * @property {ValidationWarning[]} [warnings] - Non-fatal warnings (e.g., expiring soon)
@@ -128,7 +133,7 @@
 /**
  * Validation warning
  * @typedef {Object} ValidationWarning
- * @property {string} code - Warning code (e.g., "license_expiring_soon")
+ * @property {string} code - Warning code (reserved: the server sends no warnings today)
  * @property {string} message - Human-readable warning message
  */
 
@@ -193,7 +198,7 @@
  * @typedef {Object} OfflineTokenSignature
  * @property {string} algorithm - Signature algorithm (e.g., "Ed25519")
  * @property {string} key_id - Key ID for public key lookup
- * @property {string} value - Base64URL-encoded signature value
+ * @property {string} value - Signature value: standard Base64 with padding (Base64URL is also accepted)
  */
 
 /**

@@ -8,6 +8,29 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
+### Added
+
+- Set `softwareVersion` independently of telemetry for activation, validation, heartbeats and offline-grant requests. The online updates entitlement retains optional `minimum_version` and `below_version` fields.
+- Offline results include `offline_expires_at` alongside the underlying license expiry.
+
+### Changed
+
+- Returned activation, validation, status and entitlement objects are detached from the authorization state.
+- Updated the test toolchain and exercised the built package on Node 18 without browser globals.
+
+### Fixed
+
+- Emit `offlineToken:ready` only when the newly fetched token can be read back from storage. Missing or stale cached data no longer triggers the event, and a storage failure leaves valid online access intact.
+- The package now includes a standalone browser module for direct CDN and self-hosted imports. The npm entry point still uses normal dependency resolution.
+- Start a fresh offline sync on activation even if the previous key is still refreshing. Concurrent callers for the same activation now wait for the same result.
+- Recheck trial, feature, token and offline deadlines when reading status or authorizing a feature. A sleeping tab can now expire before its next scheduled validation.
+- Keep a device or seat refusal effective across outages and reloads. A successful online validation or activation can restore access. A delayed offline refresh cannot revoke a replacement key.
+- Return `already_deactivated: true` for a deactivation HTTP 404 with `error.code` set to `activation_not_found` or the exact legacy combination of `not_found` and `Activation not found.` in the nested error. Unrelated 404s and conflicting deactivation responses preserve local state. The timestamp records when this client observed the missing activation.
+- Keep the current activation and offline token if an HTTP 200 deactivation receipt contains a top-level `error` or `errors` field.
+- Updated the documented server error codes and offline token example, including the `seat_limit` field, optional expiry and standard Base64 signature.
+
 ## [0.5.1] - 2026-11-06
 
 ### Security

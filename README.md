@@ -40,6 +40,8 @@ pnpm add @licenseseat/js
 
 ### CDN (Browser)
 
+Use the standalone browser bundle for a direct CDN import. The npm entry point relies on package resolution by a bundler or an import map.
+
 ```html
 <!-- ESM via esm.sh -->
 <script type="module">
@@ -53,12 +55,12 @@ pnpm add @licenseseat/js
 
 <!-- ESM via unpkg -->
 <script type="module">
-  import LicenseSeat from 'https://unpkg.com/@licenseseat/js/dist/index.js';
+  import LicenseSeat from 'https://unpkg.com/@licenseseat/js/dist/index.bundled.js';
 </script>
 
 <!-- ESM via jsDelivr -->
 <script type="module">
-  import LicenseSeat from 'https://cdn.jsdelivr.net/npm/@licenseseat/js/dist/index.js';
+  import LicenseSeat from 'https://cdn.jsdelivr.net/npm/@licenseseat/js/dist/index.bundled.js';
 </script>
 ```
 
@@ -174,6 +176,7 @@ const sdk = new LicenseSeat({
   // Telemetry
   telemetryEnabled: true,                     // Set false to disable (e.g. GDPR)
   browserHighEntropyTelemetryEnabled: false,  // Opt in to Chromium UA-CH enrichment
+  softwareVersion: '1.2.0',                   // Explicit software version for license checks
   appVersion: '1.2.0',                        // Your app version (sent in telemetry)
   appBuild: '42',                             // Your app build number (sent in telemetry)
 
@@ -212,6 +215,7 @@ const sdk = new LicenseSeat({
 | `heartbeatInterval`      | `number`  | `300000`                           | Heartbeat interval in ms (5 minutes). Set `0` to disable  |
 | `telemetryEnabled`       | `boolean` | `true`                             | Attach bounded platform telemetry to POST requests        |
 | `browserHighEntropyTelemetryEnabled` | `boolean` | `false`                  | Opt in to in-memory Chromium platform version, architecture, and model hints |
+| `softwareVersion`        | `string`  | `null`                             | Explicit license version, 1–64 visible ASCII characters |
 | `appVersion`             | `string`  | `null`                             | Your app version string (sent as `app_version` in telemetry) |
 | `appBuild`               | `string`  | `null`                             | Your app build identifier (sent as `app_build` in telemetry) |
 | `offlineFallbackEnabled` | `boolean` | `false`                            | Enable offline validation on network errors               |
@@ -270,6 +274,21 @@ console.log(result);
 //   deactivated_at: '2024-01-15T12:00:00Z'
 // }
 ```
+
+If this device's activation was already removed, `deactivate()` accepts
+HTTP 404 with `error.code` set to `activation_not_found`. Older servers
+return HTTP 404 with `error.code` set to `not_found` and the exact text
+`Activation not found.` in `error.message`. Other generic 404s leave
+the local activation in place. The SDK also preserves local state when
+codes or messages conflict or the response mixes in an `errors` list.
+An HTTP 200 receipt with a top-level `error` or `errors` field is invalid
+and leaves the license in place. Nested metadata is preserved.
+
+On either recognized response the SDK clears the matching local state and
+returns `already_deactivated: true`. The `deactivated_at` timestamp records
+when the client learned the seat was gone. The `activation_id` is the
+cached ID or `"unknown"`. Use the server's event history for the original
+deactivation time.
 
 #### `sdk.validateLicense(licenseKey, options?)`
 
@@ -482,9 +501,9 @@ sdk.off('activation:success', handler);
 | `network:offline`                   | Network connectivity lost           | `{ error }`                     |
 | **Offline Token**                   |                                     |                                 |
 | `offlineToken:fetching`             | Fetching offline token              | `{ licenseKey }`                |
-| `offlineToken:fetched`              | Offline token fetched               | `{ licenseKey, data }`          |
+| `offlineToken:fetched`              | Offline token fetched               | `{ licenseKey, keyId }`         |
 | `offlineToken:fetchError`           | Offline token fetch failed          | `{ licenseKey, error }`         |
-| `offlineToken:ready`                | Offline assets synced               | `{ kid, exp_at }`               |
+| `offlineToken:ready`                | Current token readable from cache   | `{ kid, exp }`                  |
 | `offlineToken:verified`             | Offline signature verified          | `{ payload }`                   |
 | `offlineToken:verificationFailed`   | Offline signature invalid           | `{ payload }`                   |
 
@@ -556,16 +575,18 @@ Clock-rollback detection is defense in depth, not tamper-proof storage. An attac
 
 #### `sdk.syncOfflineAssets()`
 
-Fetches the offline token and signing key from the server. Uses the currently cached license. Call this after activation to prepare for offline usage.
+With offline fallback enabled and a positive `maxOfflineDays`, activation starts a background sync. Call `syncOfflineAssets()` to wait for that sync or retry it later. The promise resolves without a value, even if the cache is unavailable.
+
+Listen before activation for `offlineToken:ready`. It means the SDK read the current token back from storage. If storage is unavailable or full, online access can still work. Check `verifyCachedOffline()` before relying on offline access. A successful read today cannot guarantee that the host will retain storage across restarts.
 
 ```javascript
-// First activate (caches the license)
+sdk.on('offlineToken:ready', ({ exp }) => {
+  console.log('Cached offline token expires at', new Date(exp * 1000));
+});
 await sdk.activate('LICENSE-KEY');
-
-// Then sync offline assets (uses cached license)
-const assets = await sdk.syncOfflineAssets();
-console.log('Offline token key ID:', assets.kid);
-console.log('Expires at:', assets.exp_at);
+await sdk.syncOfflineAssets();
+const offline = await sdk.verifyCachedOffline();
+if (!offline.valid) console.log('Offline access unavailable:', offline.code);
 ```
 
 #### `sdk.getOfflineToken()`
@@ -627,11 +648,12 @@ console.log('Signature valid:', isValid);
     product_slug: 'your-product',
     plan_key: 'pro',
     mode: 'hardware_locked',
+    seat_limit: 5,          // Present when the plan has a seat limit
     fingerprint: 'install-random-id',
     iat: 1704067200,        // Issued at (Unix timestamp)
     exp: 1706659200,        // Expires at (Unix timestamp)
     nbf: 1704067200,        // Not before (Unix timestamp)
-    license_expires_at: null,
+    license_expires_at: 1735689600, // Absent (not null) when the license never expires
     kid: 'key-id-001',
     entitlements: [
       { key: 'pro', expires_at: null }
@@ -641,7 +663,7 @@ console.log('Signature valid:', isValid);
   signature: {
     algorithm: 'Ed25519',
     key_id: 'key-id-001',
-    value: 'base64url-encoded-signature'
+    value: 'base64-signature'  // Standard Base64 with padding
   },
   canonical: '{"entitlements":[...],"exp":...}'
 }
@@ -660,7 +682,7 @@ Telemetry is **enabled by default** and can be disabled at any time.
 | Field                | Type     | Example                | Description                                      |
 | -------------------- | -------- | ---------------------- | ------------------------------------------------ |
 | `sdk_name`           | `string` | `"js"`                 | Always `"js"` for this SDK                       |
-| `sdk_version`        | `string` | `"0.5.1"`              | SDK version                                      |
+| `sdk_version`        | `string` | `"0.6.0"`              | SDK version                                      |
 | `os_name`            | `string` | `"macOS"`              | Operating system name                            |
 | `os_version`         | `string` | `"14.2.1"`             | Operating system version                         |
 | `platform`           | `string` | `"browser"`            | Runtime platform (`browser`, `node`, `electron`, `react-native`, `deno`, `bun`) |
@@ -699,6 +721,12 @@ validation, or another API call. Successfully returned values are bounded and
 cached only in this SDK instance's memory; they are not written to
 `localStorage`. Unsupported browsers, denied permissions, invalid values, and
 failed requests simply use the ordinary reduced telemetry. Setting
+`softwareVersion` is optional and independent of telemetry. Supply it when a plan
+limits software versions. The SDK sends it as `software_version` on activation,
+validation, heartbeats and offline grant requests even when telemetry is off. A successful
+HTTP response may still contain `valid: false` and `code: "version_not_entitled"`.
+Check the validation result before granting access.
+
 `telemetryEnabled: false` prevents both the high-entropy request and telemetry
 attachment.
 
@@ -842,14 +870,17 @@ API errors follow this structure:
 ```
 
 Common error codes:
-- `unauthorized` - Invalid or missing API key
 - `license_not_found` - License key doesn't exist
-- `license_expired` - License has expired
-- `license_suspended` - License is suspended
-- `license_revoked` - License has been revoked
-- `seat_limit_reached` - No more seats available
-- `device_already_activated` - Device is already activated
-- `activation_not_found` - Activation doesn't exist (for deactivation)
+- `expired` - License has expired
+- `revoked` - License has been revoked
+- `suspended` - License is suspended
+- `not_active` - License is not active (for example pending or canceled)
+- `seat_limit_exceeded` - All seats are in use
+- `device_not_activated` - This device is not activated for the license
+- `not_found` - No activation for this device (deactivation; the SDK treats it as already deactivated)
+- `rate_limit_exceeded` - Too many requests (HTTP 429)
+
+Activating an already-activated device returns the existing activation. Authentication failures (401/403) have a flat body such as `{ "error": "invalid_token", "message": "..." }`.
 
 ---
 
@@ -857,39 +888,26 @@ Common error codes:
 
 - **Modern browsers**: Chrome 80+, Firefox 75+, Safari 14+, Edge 80+
 - **Bundlers**: Vite, Webpack, Rollup, esbuild, Parcel
-- **Node.js**: 18+ (requires polyfills - see below)
+- **Node.js**: 18+ with an explicit device ID
 
 ### Node.js Usage
 
-The SDK is designed for browsers but works in Node.js with polyfills. Add these before importing the SDK:
+Pass a stable, app-scoped device ID for Node.js. The SDK can operate in memory without a browser. Configure a persistent Web Storage implementation before constructing the client if you need to restore a license across processes. Keep each customer's storage separate.
 
 ```javascript
-// Required polyfills for Node.js
-const storage = {};
-globalThis.localStorage = {
-  getItem(key) { return Object.prototype.hasOwnProperty.call(storage, key) ? storage[key] : null; },
-  setItem(key, value) { storage[key] = String(value); },
-  removeItem(key) { delete storage[key]; },
-  clear() { for (const key in storage) delete storage[key]; },
-};
+import { webcrypto } from "node:crypto";
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
+const { default: LicenseSeat } = await import("@licenseseat/js");
 
-// Override Object.keys to support localStorage iteration (used by cache.getAllKeys())
-const originalKeys = Object.keys;
-Object.keys = function(obj) {
-  if (obj === globalThis.localStorage) return originalKeys(storage);
-  return originalKeys(obj);
-};
-
-// Device fingerprinting polyfills (provides stable fallback values)
-globalThis.document = { createElement: () => ({ getContext: () => null }), querySelector: () => null };
-globalThis.window = { navigator: {}, screen: {} };
-globalThis.navigator = { userAgent: 'Node.js', language: 'en', hardwareConcurrency: 4 };
-
-// Now import the SDK
-const { default: LicenseSeat } = await import('@licenseseat/js');
+const client = new LicenseSeat({
+  apiKey: process.env.LICENSESEAT_API_KEY,
+  productSlug: "your-product",
+  telemetryEnabled: false,
+});
+await client.activate(licenseKey, { deviceId: installationId });
 ```
 
-> **Note:** In Node.js, device fingerprinting will use fallback values since browser APIs aren't available. For consistent device identification across restarts, pass an explicit `deviceId` to `activate()`.
+Run the development suite on a current Node 22 or 24 release. CI also runs the built package on Node 18 without browser shims.
 
 ---
 
@@ -996,7 +1014,8 @@ npm install
 | Command                 | Description                               |
 | ----------------------- | ----------------------------------------- |
 | `npm run build`         | Build JS bundle + TypeScript declarations |
-| `npm run build:js`      | Build JavaScript bundle only              |
+| `npm run build:js`      | Build the npm entry point                 |
+| `npm run build:bundle`  | Build the standalone browser ESM file     |
 | `npm run build:types`   | Generate TypeScript declarations          |
 | `npm run build:iife`    | Build global/IIFE bundle                  |
 | `npm run dev`           | Watch mode for development                |
@@ -1069,7 +1088,8 @@ licenseseat-js/
 ├── test-live.mjs         # Integration tests (Node.js)
 ├── test-live.html        # Integration tests (Browser)
 ├── dist/                 # Build output
-│   ├── index.js          # ESM bundle
+│   ├── index.js          # npm ESM entry point
+│   ├── index.bundled.js  # Standalone browser ESM file
 │   └── types/            # TypeScript declarations
 ├── package.json
 ├── tsconfig.json
@@ -1121,7 +1141,8 @@ The `files` field in `package.json` controls what's included:
 ```
 
 Users receive:
-- `dist/index.js` – ESM bundle (JavaScript)
+- `dist/index.js` – npm ESM entry point
+- `dist/index.bundled.js` – standalone browser ESM file with dependency notices
 - `dist/types/*.d.ts` – TypeScript declarations
 - `src/*.js` – Source files (for debugging/reference)
 
@@ -1153,14 +1174,14 @@ Once published to npm, the package is automatically available on CDNs:
 | CDN          | URL                                                          |
 | ------------ | ------------------------------------------------------------ |
 | **esm.sh**   | `https://esm.sh/@licenseseat/js`                             |
-| **unpkg**    | `https://unpkg.com/@licenseseat/js/dist/index.js`            |
-| **jsDelivr** | `https://cdn.jsdelivr.net/npm/@licenseseat/js/dist/index.js` |
+| **unpkg**    | `https://unpkg.com/@licenseseat/js/dist/index.bundled.js`            |
+| **jsDelivr** | `https://cdn.jsdelivr.net/npm/@licenseseat/js/dist/index.bundled.js` |
 | **Skypack**  | `https://cdn.skypack.dev/@licenseseat/js`                    |
 
 **Version pinning** (recommended for production):
 ```html
 <script type="module">
-  import LicenseSeat from 'https://esm.sh/@licenseseat/js@0.5.1';
+  import LicenseSeat from 'https://esm.sh/@licenseseat/js@0.6.0';
 </script>
 ```
 
@@ -1173,7 +1194,7 @@ To host the SDK yourself:
    npm run build
    ```
 
-2. Copy `dist/index.js` to your CDN/server
+2. Copy `dist/index.bundled.js` to your CDN/server
 
 3. Serve with correct MIME type (`application/javascript`) and CORS headers
 
@@ -1190,7 +1211,7 @@ This creates `dist/index.global.js`:
 ```html
 <script src="/path/to/index.global.js"></script>
 <script>
-  const sdk = new LicenseSeat({
+  const sdk = new LicenseSeat.default({
     apiKey: 'your-key',
     productSlug: 'your-product'
   });

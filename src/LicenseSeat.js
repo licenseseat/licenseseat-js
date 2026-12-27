@@ -21,6 +21,7 @@ import * as ed from "@noble/ed25519";
 import { sha512 } from "@noble/hashes/sha512";
 
 import { LicenseCache } from "./cache.js";
+import { equalJsonValues } from "./strict-json.js";
 import { APIError, ConfigurationError, LicenseError, CryptoError } from "./errors.js";
 import {
   constantTimeEqual,
@@ -58,7 +59,7 @@ import {
  * SDK version constant
  * @type {string}
  */
-export const SDK_VERSION = "0.5.1";
+export const SDK_VERSION = "0.6.0";
 
 /**
  * Default configuration values
@@ -82,6 +83,7 @@ const DEFAULT_CONFIG = {
   autoInitialize: true,
   telemetryEnabled: true, // Set false to disable telemetry (e.g. for GDPR compliance)
   browserHighEntropyTelemetryEnabled: false, // Explicit opt-in for UA Client Hints
+  softwareVersion: null, // Explicit license version declaration, independent of telemetry
   appVersion: null, // User-provided app version, sent as app_version in telemetry
   appBuild: null, // User-provided app build, sent as app_build in telemetry
   requestTimeoutMs: 15000,
@@ -89,6 +91,17 @@ const DEFAULT_CONFIG = {
   allowInsecureHttp: false,
   signingPublicKeys: Object.freeze({}),
 };
+
+/**
+ * Detach already validated, bounded JSON before handing it to the caller
+ * or retaining it as SDK state. Older supported browsers lack structuredClone.
+ * @template T
+ * @param {T} value
+ * @returns {T}
+ */
+function copyResult(value) {
+  return JSON.parse(JSON.stringify(value));
+}
 
 function fingerprintPayload(fingerprint) {
   return {
@@ -128,6 +141,10 @@ function apiErrorCode(data) {
  * APIError.isAuthoritativeDenial.
  */
 const AUTHORITATIVE_DENIAL_CODES = new Set([
+  "device_not_activated",
+  "activation_not_found",
+  "seat_limit_exceeded",
+  "license_not_found",
   "version_not_entitled",
   "not_entitled",
   "product_mismatch",
@@ -287,11 +304,11 @@ export class LicenseSeatSDK {
     this.lastOfflineValidation = null;
 
     /**
-     * Flag to prevent concurrent syncOfflineAssets calls
-     * @type {boolean}
+     * Share a running refresh only within the same activation.
+     * @type {{ generation: number, done: Promise<void> } | null}
      * @private
      */
-    this.syncingOfflineAssets = false;
+    this.offlineSync = null;
 
     /**
      * Flag indicating if SDK has been destroyed
@@ -387,7 +404,7 @@ export class LicenseSeatSDK {
     const cachedLicense = this.loadCachedIdentity();
     if (cachedLicense) {
       this.currentLicense = cachedLicense;
-      this.emit("license:loaded", cachedLicense);
+      this.emit("license:loaded", copyResult(cachedLicense));
 
       // Quick offline verification for instant UX
       if (this.config.offlineFallbackEnabled && !this.config.apiKey) {
@@ -399,7 +416,7 @@ export class LicenseSeatSDK {
               // the signature was being verified wins.
               offlineResult = this.denyOfflineResultIfDenied(offlineResult);
               this.recordValidation(offlineResult);
-              this.trustedValidation = offlineResult.valid ? offlineResult : null;
+              this.trustedValidation = offlineResult.valid ? copyResult(offlineResult) : null;
               if (offlineResult.valid) {
                 this.recordTrustedTime(Date.now());
                 this.emit("validation:offline-success", offlineResult);
@@ -537,15 +554,14 @@ export class LicenseSeatSDK {
         last_validated: new Date().toISOString(),
       };
 
-      this.currentLicense = licenseData;
+      this.currentLicense = copyResult(licenseData);
       this.trustedValidation = {
         valid: true,
-        license: activation.license,
-        active_entitlements: activation.license.active_entitlements,
+        license: this.currentLicense.activation.license,
+        active_entitlements: this.currentLicense.activation.license.active_entitlements,
       };
-      if (this.denialLatch && !this.latchMatches(this.denialLatch, licenseData)) {
-        this.denialLatch = null;
-      }
+      // A fresh successful activation can reclaim a previously released seat.
+      this.liftDenialAfterOnlineSuccess(licenseKey, deviceId);
       this.cache.setLicense(licenseData);
       this.cache.updateValidation(this.trustedValidation);
       this.recordTrustedTime(Date.now());
@@ -592,7 +608,7 @@ export class LicenseSeatSDK {
     const generation = this.stateGeneration;
 
     try {
-      this.emit("deactivation:start", cachedLicense);
+      this.emit("deactivation:start", copyResult(cachedLicense));
 
       const rawResponse = await this.apiCall(
         this.licenseActionPath("deactivate"),
@@ -623,7 +639,10 @@ export class LicenseSeatSDK {
         const response = {
           object: "deactivation",
           activation_id: cachedLicense.activation?.id ?? "unknown",
+          // Preserve the existing receipt shape while distinguishing the
+          // observation time from a server-confirmed deactivation time.
           deactivated_at: new Date().toISOString(),
+          already_deactivated: true,
         };
         this.emit("deactivation:success", response);
         return response;
@@ -709,10 +728,10 @@ export class LicenseSeatSDK {
       if (stateIsCurrent) {
         if (response.valid) this.liftDenialAfterOnlineSuccess(licenseKey, fingerprint);
         else if (isAuthoritativeDenialCode(response.code)) {
-          this.denialLatch = { licenseKey, deviceId: fingerprint, denial: response };
+          this.denialLatch = { licenseKey, deviceId: fingerprint, denial: copyResult(response) };
         }
         this.recordValidation(response);
-        this.trustedValidation = response;
+        this.trustedValidation = copyResult(response);
         if (!response.valid) this.retireOfflineGrantIfDenialUnpersisted(response.code);
       }
 
@@ -728,7 +747,7 @@ export class LicenseSeatSDK {
         // A valid:false revocation retires the offline grant exactly like the
         // HTTP-error form does.
         if (stateIsCurrent) {
-          this.revokeTrustedAuthorization(REVOCATION_CODES.has(response.code));
+          this.revokeTrustedAuthorization(REVOCATION_CODES.has(response.code?.toLowerCase()));
         }
       }
 
@@ -740,7 +759,7 @@ export class LicenseSeatSDK {
       // A received denial is the decision whatever its HTTP status (even 408):
       // classify it before considering any offline fallback.
       const isDenial = error instanceof APIError && isRecord(error.data) &&
-        isAuthoritativeDenialCode(apiErrorCode(error.data));
+        (isAuthoritativeDenialCode(apiErrorCode(error.data)) || this.isRevocationError(error));
 
       if (this.config.offlineFallbackEnabled && isNetworkFailure && !isDenial && validatesCurrent) {
         let offlineResult = await this.verifyCachedOffline();
@@ -754,7 +773,7 @@ export class LicenseSeatSDK {
         if (stateIsCurrent) {
           offlineResult = this.denyOfflineResultIfDenied(offlineResult);
           this.recordValidation(offlineResult);
-          this.trustedValidation = offlineResult.valid ? offlineResult : null;
+          this.trustedValidation = offlineResult.valid ? copyResult(offlineResult) : null;
           if (offlineResult.valid) this.recordTrustedTime(Date.now());
         } else {
           throw new LicenseError(
@@ -779,32 +798,41 @@ export class LicenseSeatSDK {
         this.currentLicense &&
         constantTimeEqual(this.currentLicense.license_key, licenseKey)
       ) {
-        if (error instanceof APIError && error.data) {
-          const errorCode = apiErrorCode(error.data) || "api_error";
-          const nestedMessage = isRecord(error.data.error)
-            ? error.data.error.message
-            : undefined;
-          const errorMessage = safeErrorMessage(
-            nestedMessage ?? error.data.message,
-            "Validation failed"
-          );
-          const failure = { valid: false, code: errorCode, message: errorMessage };
-          if (isAuthoritativeDenialCode(errorCode)) {
-            this.denialLatch = { licenseKey, deviceId: fingerprint, denial: failure };
-          }
-          this.recordValidation(failure);
-          this.retireOfflineGrantIfDenialUnpersisted(errorCode);
-        }
+        this.rememberApiFailure(error, licenseKey, fingerprint);
         this.revokeTrustedAuthorization(this.isRevocationError(error));
-        if (this.isRevocationError(error)) {
-          this.cache.clearOfflineToken();
-        }
       }
 
       throw error;
     } finally {
       releaseSecrets();
     }
+  }
+
+  /**
+   * A tab can sleep past a deadline without running its timers. Expire the
+   * in-memory authorization at every read. A new successful validation can
+   * renew it; winding the local clock back cannot.
+   * @returns {import('./types.js').ValidationResult|null}
+   * @private
+   */
+  currentValidation() {
+    const validation = this.trustedValidation;
+    if (!validation?.valid) return validation;
+    const now = Date.now();
+    const licenseExpiry = validation.license?.expires_at;
+    const offlineExpiry = validation.offline_expires_at;
+    let code;
+    if (licenseExpiry != null && !(now < Date.parse(licenseExpiry))) {
+      code = "license_expired";
+    } else if (validation.offline && offlineExpiry != null && !(now < Date.parse(offlineExpiry))) {
+      code = "offline_expired";
+    } else if (validation.offline && now + this.config.maxClockSkewMs < this.lastTrustedTimeMs) {
+      code = "clock_tamper";
+    } else {
+      return validation;
+    }
+    this.trustedValidation = { valid: false, code, offline: Boolean(validation.offline) };
+    return this.trustedValidation;
   }
 
   /**
@@ -816,7 +844,7 @@ export class LicenseSeatSDK {
     this.assertUsable();
     requireSafeText(entitlementKey, "entitlement key", { min: 1, max: 100 });
     const license = this.currentLicense;
-    const validation = this.trustedValidation;
+    const validation = this.currentValidation();
     if (!license || !validation || !validation.valid) {
       return { active: false, reason: "no_license" };
     }
@@ -841,7 +869,7 @@ export class LicenseSeatSDK {
       }
     }
 
-    return { active: true, entitlement };
+    return { active: true, entitlement: copyResult(entitlement) };
   }
 
   /**
@@ -878,7 +906,7 @@ export class LicenseSeatSDK {
     }
 
     const license = this.currentLicense;
-    if (!license || !license.license_key || !this.trustedValidation?.valid) {
+    if (!license || !license.license_key || !this.currentValidation()?.valid) {
       const errorMsg =
         "A currently validated license is required to fetch an offline token.";
       this.emit("sdk:error", { message: errorMsg });
@@ -930,7 +958,7 @@ export class LicenseSeatSDK {
       if (
         this.destroyed ||
         generation !== this.stateGeneration ||
-        !this.trustedValidation?.valid ||
+        !this.currentValidation()?.valid ||
         !this.currentLicense ||
         !constantTimeEqual(this.currentLicense.license_key, license.license_key)
       ) {
@@ -1057,7 +1085,7 @@ export class LicenseSeatSDK {
       return { status: "inactive", message: "No license activated" };
     }
 
-    const validation = this.trustedValidation;
+    const validation = this.currentValidation();
     if (!validation) {
       return { status: "pending", message: "License pending validation" };
     }
@@ -1075,24 +1103,17 @@ export class LicenseSeatSDK {
       };
     }
 
-    if (validation.offline) {
-      return {
-        status: "offline-valid",
-        license: license.license_key,
-        device: license.device_id,
-        activated_at: license.activated_at,
-        last_validated: license.last_validated,
-        entitlements: validation.active_entitlements || [],
-      };
-    }
-
+    const now = Date.now();
+    const entitlements = (validation.active_entitlements || []).filter(
+      (entry) => entry.expires_at == null || now < Date.parse(entry.expires_at)
+    );
     return {
-      status: "active",
+      status: validation.offline ? "offline-valid" : "active",
       license: license.license_key,
       device: license.device_id,
       activated_at: license.activated_at,
       last_validated: license.last_validated,
-      entitlements: validation.active_entitlements || [],
+      entitlements: copyResult(entitlements),
     };
   }
 
@@ -1159,7 +1180,7 @@ export class LicenseSeatSDK {
 
     this.requireApiKey();
     const cached = this.currentLicense;
-    if (!cached || !this.trustedValidation?.valid) {
+    if (!cached || !this.currentValidation()?.valid) {
       this.log("No active license for heartbeat");
       return;
     }
@@ -1201,6 +1222,9 @@ export class LicenseSeatSDK {
         constantTimeEqual(this.currentLicense.license_key, cached.license_key) &&
         constantTimeEqual(this.currentLicense.device_id, cached.device_id)
       ) {
+        if (error instanceof APIError && isAuthoritativeDenialCode(apiErrorCode(error.data))) {
+          this.rememberApiFailure(error, cached.license_key, cached.device_id);
+        }
         this.revokeTrustedAuthorization(this.isRevocationError(error));
       }
       throw error;
@@ -1334,7 +1358,7 @@ export class LicenseSeatSDK {
    */
   startAutoValidation(licenseKey) {
     this.stopAutoValidation();
-    if (this.destroyed || !this.trustedValidation?.valid) return;
+    if (this.destroyed || !this.currentValidation()?.valid) return;
 
     this.currentAutoLicenseKey = licenseKey;
     const validationInterval = this.config.autoValidateInterval;
@@ -1403,7 +1427,7 @@ export class LicenseSeatSDK {
    */
   startHeartbeat() {
     this.stopHeartbeat();
-    if (this.destroyed || !this.trustedValidation?.valid || !this.currentLicense) return;
+    if (this.destroyed || !this.currentValidation()?.valid || !this.currentLicense) return;
 
     const interval = this.config.heartbeatInterval;
     if (!interval || interval <= 0) {
@@ -1504,21 +1528,38 @@ export class LicenseSeatSDK {
   // Offline License Management
   // ============================================================
 
+  /** @private */
+  get syncingOfflineAssets() {
+    return this.offlineSync?.generation === this.stateGeneration;
+  }
+
   /**
-   * Download and cache the offline token and its corresponding public signing key.
-   * Emits `offlineToken:ready` on success. Safe to call multiple times — concurrent
-   * calls are deduplicated automatically.
+   * Download the offline token and try to cache it. Emits `offlineToken:ready`
+   * only when the current token can be read back. Concurrent calls share a refresh.
    * @returns {Promise<void>}
    */
   async syncOfflineAssets() {
-    // Prevent concurrent syncs
-    if (this.syncingOfflineAssets || this.destroyed) {
-      this.log("Skipping syncOfflineAssets: already syncing or destroyed");
-      return;
-    }
-
-    this.syncingOfflineAssets = true;
+    if (this.destroyed) return;
     const generation = this.stateGeneration;
+    if (this.offlineSync?.generation === generation) return this.offlineSync.done;
+
+    // Install the shared promise before listeners can ask for another
+    // refresh. A replacement activation starts its own request immediately.
+    const done = Promise.resolve().then(() => this.refreshOfflineAssets(generation));
+    this.offlineSync = { generation, done };
+    try {
+      await done;
+    } finally {
+      if (this.offlineSync?.done === done) this.offlineSync = null;
+    }
+  }
+
+  /**
+   * @private
+   * @param {number} generation
+   */
+  async refreshOfflineAssets(generation) {
+    if (generation !== this.stateGeneration || this.destroyed) return;
     const licenseKey = this.currentLicense?.license_key;
     try {
       const offline = await this.getOfflineToken();
@@ -1527,11 +1568,15 @@ export class LicenseSeatSDK {
         !licenseKey ||
         !this.currentLicense ||
         !constantTimeEqual(this.currentLicense.license_key, licenseKey) ||
-        !this.trustedValidation?.valid
+        !this.currentValidation()?.valid
       ) {
         return;
       }
       this.cache.setOfflineToken(offline);
+
+      // Storage is best-effort. A failed or ignored write can leave a previous
+      // grant under the same key ID. Check what verifyCachedOffline() would read.
+      if (!equalJsonValues(this.cache.getOfflineToken(), offline)) return;
 
       const kid = offline.signature.key_id;
 
@@ -1545,11 +1590,9 @@ export class LicenseSeatSDK {
       // authorization with offline-derived state.
     } catch (err) {
       this.log("Failed to sync offline assets:", err);
-      if (this.isRevocationError(err)) {
+      if (generation === this.stateGeneration && !this.destroyed && this.isRevocationError(err)) {
         this.revokeTrustedAuthorization(true);
       }
-    } finally {
-      this.syncingOfflineAssets = false;
     }
   }
 
@@ -1600,6 +1643,24 @@ export class LicenseSeatSDK {
     const signed = this.cache.getOfflineToken();
     if (!signed) return null;
     return this.verifyCachedOfflineEnvelope(signed);
+  }
+
+  /**
+   * Persist the service decision before a following outage can trigger offline use.
+   * @param {unknown} error
+   * @param {string} licenseKey
+   * @param {string} deviceId
+   * @private
+   */
+  rememberApiFailure(error, licenseKey, deviceId) {
+    if (!(error instanceof APIError) || !error.data) return;
+    const code = apiErrorCode(error.data) || "api_error";
+    const nested = isRecord(error.data.error) ? error.data.error.message : undefined;
+    const message = safeErrorMessage(nested ?? error.data.message, "Validation failed");
+    const failure = { valid: false, code, message };
+    if (isAuthoritativeDenialCode(code)) this.denialLatch = { licenseKey, deviceId, denial: failure };
+    this.recordValidation(failure);
+    this.retireOfflineGrantIfDenialUnpersisted(code);
   }
 
   /**
@@ -1819,6 +1880,16 @@ export class LicenseSeatSDK {
     if (method === "GET" && body !== undefined) {
       throw new ConfigurationError("GET API requests cannot include a body");
     }
+    if (
+      method === "POST" &&
+      body &&
+      this.config.softwareVersion != null &&
+      ["activate", "validate", "heartbeat", "offline-token", "machine-file"].some(
+        (action) => endpoint === this.licenseActionPath(action)
+      )
+    ) {
+      body = { ...cloneBoundedJson(body), software_version: this.config.softwareVersion };
+    }
     if (method === "POST" && body && this.config.telemetryEnabled !== false) {
       body = {
         ...cloneBoundedJson(body),
@@ -1968,7 +2039,7 @@ export class LicenseSeatSDK {
           options.manageConnectivity !== false &&
           !this.validationTimer &&
           this.currentAutoLicenseKey &&
-          this.trustedValidation?.valid
+          this.currentValidation()?.valid
         ) {
           this.startAutoValidation(this.currentAutoLicenseKey);
         }
@@ -2232,7 +2303,7 @@ export class LicenseSeatSDK {
    */
   isRevocationError(error) {
     if (!(error instanceof APIError)) return false;
-    return REVOCATION_CODES.has(apiErrorCode(error.data));
+    return REVOCATION_CODES.has(apiErrorCode(error.data)?.toLowerCase());
   }
 
   /**
@@ -2242,15 +2313,30 @@ export class LicenseSeatSDK {
    */
   isAlreadyGoneError(error) {
     if (!(error instanceof APIError)) return false;
-    const code = apiErrorCode(error.data);
+    const { data } = error;
+    const code = apiErrorCode(data);
+    // Clearing a seat requires a single, consistent receipt. Do not mix
+    // JSON:API errors with another format or override a nested error.
+    if (!isRecord(data) || !code) return false;
+    if ("errors" in data && (!Array.isArray(data.errors) || data.errors.length > 0)) return false;
+    if ("error" in data && typeof data.error !== "string" &&
+        (!isRecord(data.error) || data.error.code !== code)) return false;
+    if (("code" in data && data.code !== code) ||
+        ("reason_code" in data && data.reason_code !== code)) return false;
+    const message = isRecord(data.error) ? data.error.message : data.error;
+    if (message !== undefined && "message" in data && data.message !== message) return false;
+
     if ([404, 410].includes(error.status)) {
-      return [
-        "activation_not_found",
-        "license_not_found",
-        "already_deactivated",
-        "revoked",
-        "license_revoked",
-      ].includes(code);
+      // Removed activations return 404 activation_not_found. Older servers
+      // used one exact nested 404 pair. Compare the original message because
+      // the display version may have been normalized.
+      if (code === "not_found") {
+        return error.status === 404 &&
+          isRecord(data.error) &&
+          data.error.code === "not_found" &&
+          data.error.message === "Activation not found.";
+      }
+      return ["activation_not_found", "already_deactivated"].includes(code);
     }
     return (
       error.status === 422 &&

@@ -261,6 +261,13 @@ export function normalizeConfig(defaults, input) {
   requireInteger(config.maxResponseBytes, "maxResponseBytes", 1024, 10 * 1024 * 1024);
   requireInteger(config.maxOfflineDays, "maxOfflineDays", 0, 36_600);
   requireInteger(config.maxClockSkewMs, "maxClockSkewMs", 0, 60 * 60 * 1000);
+  if (config.softwareVersion != null) {
+    requireSafeText(config.softwareVersion, "softwareVersion", {
+      min: 1,
+      max: 64,
+      pattern: /^[\x21-\x7e]+$/,
+    });
+  }
   for (const name of ["appVersion", "appBuild"]) {
     if (config[name] !== null && config[name] !== undefined) {
       requireSafeText(config[name], name, { min: 1, max: 255 });
@@ -348,7 +355,13 @@ function validateOnlineEntitlements(value) {
     seen.add(key);
     if (entry.expires_at != null) requireRfc3339(entry.expires_at, "entitlement expiry");
     const metadata = entry.metadata == null ? null : cloneBoundedJson(entry.metadata);
-    return { key, expires_at: entry.expires_at ?? null, metadata };
+    const entitlement = { key, expires_at: entry.expires_at ?? null, metadata };
+    for (const bound of ["minimum_version", "below_version"]) {
+      if (entry[bound] != null) {
+        entitlement[bound] = requireSafeText(entry[bound], bound, { min: 1, max: 64 });
+      }
+    }
+    return entitlement;
   });
 }
 
@@ -521,6 +534,9 @@ export function validateDeactivationResponse(value, expectedActivationId) {
   if (!isRecord(value) || value.object !== "deactivation") {
     throw new TypeError("Invalid deactivation response object");
   }
+  if ("error" in value || "errors" in value) {
+    throw new TypeError("Invalid deactivation response contains a top-level error field");
+  }
   requireIdentifier(value.activation_id, "deactivation activation ID");
   if (
     expectedActivationId != null &&
@@ -667,7 +683,8 @@ export function validateOfflineClaims(envelope, context) {
   if (!Number.isSafeInteger(context.maxOfflineDays) || context.maxOfflineDays <= 0) {
     throw new TypeError("Offline validation is disabled by local policy");
   }
-  if (now > token.iat + context.maxOfflineDays * 86_400) {
+  const localDeadline = token.iat + context.maxOfflineDays * 86_400;
+  if (now >= localDeadline) {
     throw new TypeError("Local offline grace period has expired");
   }
   if (!Array.isArray(token.entitlements) || token.entitlements.length > 500) {
@@ -698,9 +715,11 @@ export function validateOfflineClaims(envelope, context) {
   return {
     valid: true,
     offline: true,
+    offline_expires_at: new Date(Math.min(token.exp, localDeadline) * 1000).toISOString(),
     license: {
       object: "license",
       key: token.license_key,
+      expires_at: token.license_expires_at == null ? null : new Date(token.license_expires_at * 1000).toISOString(),
       status: "active",
       mode: token.mode,
       plan_key: token.plan_key,
