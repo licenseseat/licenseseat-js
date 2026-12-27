@@ -480,7 +480,7 @@ export class LicenseSeatSDK {
    * Activate a license
    * @param {string} licenseKey - The license key to activate
    * @param {import('./types.js').ActivationOptions} [options={}] - Activation options
-   * @returns {Promise<import('./types.js').CachedLicense>} Activation result with cached license data
+   * @returns {Promise<import('./types.js').ActivatedLicense>} Activation result with cached license data
    * @throws {ConfigurationError} When productSlug is not configured
    * @throws {APIError} When the API request fails
    */
@@ -545,7 +545,7 @@ export class LicenseSeatSDK {
       }
       this.stateGeneration += 1;
 
-      /** @type {import('./types.js').CachedLicense} */
+      /** @type {import('./types.js').ActivatedLicense} */
       const licenseData = {
         license_key: licenseKey,
         device_id: deviceId,
@@ -585,7 +585,7 @@ export class LicenseSeatSDK {
 
   /**
    * Deactivate the current license
-   * @returns {Promise<Object>} Deactivation result from the API
+   * @returns {Promise<import('./types.js').DeactivationResponse>} Deactivation receipt
    * @throws {ConfigurationError} When productSlug is not configured
    * @throws {LicenseError} When no active license is found
    * @throws {APIError} When the API request fails
@@ -1168,7 +1168,7 @@ export class LicenseSeatSDK {
   /**
    * Send a heartbeat for the current license.
    * Heartbeats let the server know the device is still active.
-   * @returns {Promise<Object|undefined>} Heartbeat response, or undefined if no active license
+   * @returns {Promise<import('./types.js').HeartbeatResponse|undefined>} Heartbeat response, or undefined if no active license
    * @throws {ConfigurationError} When productSlug is not configured
    * @throws {APIError} When the API request fails
    */

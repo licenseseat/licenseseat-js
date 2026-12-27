@@ -409,6 +409,16 @@ describe("offline-token trust boundary", () => {
     expect(result.active_entitlements.map((entry) => entry.key)).toEqual(["pro"]);
   });
 
+  it.each(["device_id", "device_fingerprint"])("preserves the offline %s binding", (field) => {
+    const fixture = offlineToken({ [field]: FINGERPRINT, metadata: null });
+    delete fixture.token.fingerprint;
+    fixture.canonical = JSON.stringify(fixture.token);
+    const envelope = validateOfflineEnvelope(fixture);
+    expect(validateOfflineClaims(envelope, OFFLINE_CONTEXT).valid).toBe(true);
+    expect(envelope.token[field]).toBe(FINGERPRINT);
+    expect(envelope.token).not.toHaveProperty("fingerprint");
+  });
+
   it.each([
     [(value) => { value.token.license_key = "LS-STOLEN"; }, "does not match token"],
     [(value) => { value.signature.key_id = "other-key"; }, "key ID does not match"],
