@@ -48,18 +48,24 @@
  */
 
 /**
- * Activation response from the API
- * @typedef {Object} ActivationResponse
+ * Activation details after the SDK normalizes the device identifier.
+ * @typedef {Object} ActivationDetails
  * @property {string} object - Object type ("activation")
- * @property {number} id - Activation ID
- * @property {string} device_id - Device ID used for activation
- * @property {string} [device_name] - Human-readable device name
+ * @property {string|number} id - Activation UUID or numeric ID
+ * @property {string} fingerprint - Activation fingerprint
+ * @property {string} device_id - SDK alias for fingerprint
+ * @property {string|null} [device_fingerprint] - Legacy alias when supplied by the server
+ * @property {string|null} [device_name] - Human-readable device name
  * @property {string} license_key - The activated license key
  * @property {string} activated_at - ISO8601 timestamp of activation
  * @property {string|null} [deactivated_at] - ISO8601 timestamp of deactivation (null if active)
- * @property {string} [ip_address] - IP address of activation request
+ * @property {string|null} [ip_address] - IP address of activation request
  * @property {Object} [metadata] - Additional metadata
- * @property {LicenseObject} license - The license object
+ */
+
+/**
+ * The activation endpoint also returns the license inside the activation.
+ * @typedef {ActivationDetails & { license: LicenseObject }} ActivationResponse
  */
 
 /**
@@ -74,24 +80,28 @@
 /**
  * License object from API responses
  * @typedef {Object} LicenseObject
+ * @property {string} object - Object type ("license")
  * @property {string} key - The license key
  * @property {string} status - License status ("active", "revoked", "suspended", etc.)
- * @property {string} [starts_at] - ISO8601 start timestamp
+ * @property {string|null} [starts_at] - ISO8601 start timestamp when available
  * @property {string|null} [expires_at] - ISO8601 expiration timestamp (null for perpetual)
  * @property {string} mode - License mode ("hardware_locked", "floating", "named_user")
  * @property {string} plan_key - License plan key
- * @property {number} [seat_limit] - Maximum allowed seats
+ * @property {number|null} [seat_limit] - Maximum allowed seats, or null for unlimited
  * @property {number} active_seats - Currently active seats
  * @property {Entitlement[]} active_entitlements - List of active entitlements
  * @property {Object} [metadata] - Additional metadata
  * @property {ProductInfo} product - Product information
+ * @property {boolean} [demo] - True on online demo licenses
+ * @property {string|null} [upgrade_url] - Optional upgrade link for a demo
  */
 
 /**
  * Product information
  * @typedef {Object} ProductInfo
+ * @property {string} object - Object type ("product")
  * @property {string} slug - Product slug
- * @property {string} name - Product display name
+ * @property {string|null} [name] - Product display name when supplied
  */
 
 /**
@@ -103,6 +113,11 @@
  * @property {string} activated_at - ISO8601 timestamp of activation
  * @property {string} last_validated - ISO8601 timestamp of last validation
  * @property {ValidationResult} [validation] - Latest validation result
+ */
+
+/**
+ * A fresh activation includes the full activation, unlike a restored identity.
+ * @typedef {CachedLicense & { activation: ActivationResponse }} ActivatedLicense
  */
 
 /**
@@ -124,8 +139,8 @@
  * @property {string} [code] - Machine-readable reason code (when invalid)
  * @property {string} [message] - Human-readable message (when invalid)
  * @property {ValidationWarning[]} [warnings] - Non-fatal warnings (e.g., expiring soon)
- * @property {LicenseObject} [license] - The license object (online validation)
- * @property {ActivationResponse} [activation] - The activation object (if device_id provided)
+ * @property {LicenseObject} [license] - License returned by online or signed offline validation
+ * @property {ActivationDetails} [activation] - Matching online activation, omitted when absent
  * @property {Entitlement[]} [active_entitlements] - List of active entitlements
  * @property {boolean} [optimistic] - Whether this is an optimistic validation (pending server confirmation)
  */
@@ -168,22 +183,29 @@
  */
 
 /**
- * Offline token payload
- * @typedef {Object} OfflineTokenPayload
+ * Offline claims shared by current and legacy device bindings.
+ * @typedef {Object} OfflineTokenClaims
  * @property {number} schema_version - Token schema version (currently 1)
  * @property {string} license_key - License key
  * @property {string} product_slug - Product slug
  * @property {string} plan_key - License plan key
  * @property {string} mode - License mode ("hardware_locked", "floating", "named_user")
  * @property {number|null} [seat_limit] - Seat limit (null for unlimited)
- * @property {string} fingerprint - Device fingerprint bound to the offline token
+ * @property {string|null} [fingerprint] - Current device binding
+ * @property {string|null} [device_id] - Legacy device binding
+ * @property {string|null} [device_fingerprint] - Legacy device binding
  * @property {number} iat - Issued at (Unix timestamp in seconds)
  * @property {number} exp - Expires at (Unix timestamp in seconds)
  * @property {number} nbf - Not before (Unix timestamp in seconds)
  * @property {number|null} [license_expires_at] - License expiration (Unix timestamp in seconds, null for perpetual)
  * @property {string} kid - Key ID for signature verification
  * @property {OfflineEntitlement[]} entitlements - Active entitlements
- * @property {Object} [metadata] - Additional metadata
+ * @property {Object|null} [metadata] - Additional metadata
+ */
+
+/**
+ * The SDK preserves signed fields. At least one device binding is present.
+ * @typedef {OfflineTokenClaims & ({ fingerprint: string } | { device_id: string } | { device_fingerprint: string })} OfflineTokenPayload
  */
 
 /**
@@ -208,7 +230,7 @@
  * @property {string} key_id - Key ID
  * @property {string} algorithm - Algorithm (e.g., "Ed25519")
  * @property {string} public_key - Base64-encoded public key
- * @property {string} [created_at] - ISO8601 creation timestamp
+ * @property {string|null} [created_at] - ISO8601 creation timestamp when available
  * @property {string} status - Key status ("active", "revoked")
  */
 
@@ -255,7 +277,10 @@
 /**
  * API Error data (new format)
  * @typedef {Object} APIErrorData
- * @property {APIErrorObject} [error] - Error object (new format)
+ * @property {APIErrorObject|string} [error] - Structured failure, flat authorization code or legacy message
+ * @property {string} [required_scope] - Scope needed for the requested operation
+ * @property {string} [key_type] - Key type for a scope refusal
+ * @property {string} [reason_code] - Legacy error code
  * @property {string} [code] - Machine-readable error code (fallback)
  * @property {string} [message] - Human-readable error message (fallback)
  */
@@ -263,9 +288,10 @@
 /**
  * API Error object
  * @typedef {Object} APIErrorObject
- * @property {string} code - Machine-readable error code
- * @property {string} message - Human-readable error message
+ * @property {string} [code] - Machine-readable error code when supplied
+ * @property {string} [message] - Human-readable error message when supplied
  * @property {Object} [details] - Additional error details
+ * @property {Object} [meta] - Additional context on some offline checkout errors
  */
 
 // Export empty object to make this a module

@@ -28,12 +28,12 @@ The official JavaScript/TypeScript SDK for [LicenseSeat](https://licenseseat.com
 Named TypeScript imports from `@licenseseat/js` require 0.6.1 or later.
 Check the version you install. [GitHub releases](https://github.com/licenseseat/licenseseat-js/releases)
 and the [npm registry](https://www.npmjs.com/package/@licenseseat/js) can differ.
-If you use the 0.6.1 release archive, verify its published checksum first,
+If you use the 0.7.0 release archive, verify its published checksum first,
 then install the downloaded file. Keep the archive available to CI at the
 same relative path.
 
 ```bash
-npm install ./licenseseat-js-0.6.1.tgz
+npm install ./licenseseat-js-0.7.0.tgz
 ```
 
 ### npm / yarn / pnpm
@@ -54,13 +54,13 @@ pnpm add @licenseseat/js
 ### Standalone browser module
 
 Copy `node_modules/@licenseseat/js/dist/index.bundled.js` from the installed
-0.6.1 package to your site's `/vendor/licenseseat/0.6.1.js` path. The
+0.7.0 package to your site's `/vendor/licenseseat/0.7.0.js` path. The
 standalone file includes its dependencies. The regular package entry point
 needs a package resolver or import map.
 
 ```html
 <script type="module">
-  import LicenseSeat from '/vendor/licenseseat/0.6.1.js';
+  import LicenseSeat from '/vendor/licenseseat/0.7.0.js';
 
   const sdk = new LicenseSeat({
     apiKey: 'your-api-key',
@@ -148,6 +148,44 @@ includes its own declarations. JavaScript imports and the browser module
 continue to expose runtime values only. If you have 0.6.0 installed, use
 `Awaited<ReturnType<LicenseSeat['validateLicense']>>` for the validation
 result until you upgrade.
+
+#### Migrating TypeScript consumers from 0.6.1 to 0.7.0
+
+The JavaScript behavior is unchanged. Check these assumptions in typed code
+and test fixtures before upgrading.
+
+- Keep activation IDs as `string | number` to preserve UUIDs. A successful
+  `activate()` includes `activation.license`. During validation read
+  `result.license` and use `result.activation` only for optional device details.
+  Include the `object` markers on product and license fixtures.
+- Handle null or missing dates, device names, IP addresses and product names.
+  A `null` seat limit means unlimited. Check for a skipped heartbeat before
+  using its receipt. A completed `deactivate()` returns a `DeactivationResponse`.
+- Online activations expose both `fingerprint` and `device_id`. Offline tokens
+  keep their signed fields, including older `device_id` or `device_fingerprint`
+  bindings. The raw `parseActiveEntitlements()` helper preserves Unix seconds
+  from offline tokens. Validation results use ISO timestamps or `null`.
+- Narrow flat authorization errors before reading a nested error code.
+  Older responses can pair a message in `error` with a separate `reason_code`.
+
+```typescript
+import type { APIErrorData, ValidationResult } from '@licenseseat/js';
+
+export function describeValidation(result: ValidationResult) {
+  if (!result.valid) return { valid: false, code: result.code };
+  return {
+    valid: true,
+    activationId: result.activation?.id,
+    seatLimit: result.license?.seat_limit,
+  };
+}
+
+export function failureCode(data: APIErrorData) {
+  const problem = data.error;
+  if (typeof problem === 'string') return data.code ?? data.reason_code ?? problem;
+  return problem?.code ?? data.code ?? data.reason_code;
+}
+```
 
 ### Security model
 
@@ -257,15 +295,17 @@ const result = await sdk.activate('LICENSE-KEY', {
   metadata: { version: '1.0.0' }      // Optional: custom metadata
 });
 
-console.log(result);
+console.log('Activation ID:', result.activation.id);
 // {
 //   license_key: 'LICENSE-KEY',
-//   device_id: 'web-abc123',
+//   device_id: 'custom-device-id',
 //   activated_at: '2024-01-15T10:30:00Z',
+//   last_validated: '2024-01-15T10:30:00Z',
 //   activation: {
 //     object: 'activation',
 //     id: 123,
-//     device_id: 'web-abc123',
+//     fingerprint: 'custom-device-id',
+//     device_id: 'custom-device-id',
 //     license_key: 'LICENSE-KEY',
 //     activated_at: '2024-01-15T10:30:00Z',
 //     license: { ... }
@@ -308,13 +348,14 @@ Validates a license with the server.
 
 ```javascript
 const result = await sdk.validateLicense('LICENSE-KEY', {
-  deviceId: 'device-id'  // Optional: required for hardware_locked mode
+  deviceId: 'custom-device-id'  // Use the same ID as activation
 });
 
-console.log(result);
+console.log('License valid:', result.valid);
 // {
 //   valid: true,
 //   license: {
+//     object: 'license',
 //     key: 'LICENSE-KEY',
 //     status: 'active',
 //     mode: 'hardware_locked',
@@ -325,7 +366,7 @@ console.log(result);
 //       { key: 'pro', expires_at: null, metadata: null },
 //       { key: 'beta', expires_at: '2024-12-31T23:59:59Z', metadata: null }
 //     ],
-//     product: { slug: 'your-product', name: 'Your Product' }
+//     product: { object: 'product', slug: 'your-product', name: 'Your Product' }
 //   },
 //   active_entitlements: [...]
 // }
@@ -697,7 +738,7 @@ Telemetry is **enabled by default** and can be disabled at any time.
 | Field                | Type     | Example                | Description                                      |
 | -------------------- | -------- | ---------------------- | ------------------------------------------------ |
 | `sdk_name`           | `string` | `"js"`                 | Always `"js"` for this SDK                       |
-| `sdk_version`        | `string` | `"0.6.1"`              | SDK version                                      |
+| `sdk_version`        | `string` | `"0.7.0"`              | SDK version                                      |
 | `os_name`            | `string` | `"macOS"`              | Operating system name                            |
 | `os_version`         | `string` | `"14.2.1"`             | Operating system version                         |
 | `platform`           | `string` | `"browser"`            | Runtime platform (`browser`, `node`, `electron`, `react-native`, `deno`, `bun`) |
@@ -795,10 +836,12 @@ The SDK sends periodic heartbeat signals to let the server know a device is stil
 
 ### Manual Heartbeat
 
-You can send a heartbeat at any time:
+For a configured client, `heartbeat()` returns `undefined` when there is
+no currently validated license. Check for a receipt before reading it.
 
 ```javascript
-await sdk.heartbeat();
+const receipt = await sdk.heartbeat();
+if (receipt) console.log('Heartbeat received at', receipt.received_at);
 ```
 
 ### Configuring the Interval
@@ -851,8 +894,11 @@ try {
 } catch (error) {
   if (error instanceof APIError) {
     console.log('HTTP Status:', error.status);
-    console.log('Error Code:', error.data?.error?.code);
-    console.log('Error Message:', error.data?.error?.message);
+    const problem = error.data?.error;
+    const code = typeof problem === 'string'
+      ? error.data?.code ?? error.data?.reason_code ?? problem
+      : problem?.code ?? error.data?.code ?? error.data?.reason_code;
+    console.log('Error code:', code);
   } else if (error instanceof LicenseError) {
     console.log('License error:', error.code);
   } else if (error instanceof ConfigurationError) {
@@ -872,14 +918,14 @@ try {
 
 ### API Error Format
 
-API errors follow this structure:
+License failures usually carry a nested error object.
 
 ```javascript
 {
   error: {
     code: 'license_not_found',       // Machine-readable error code
     message: 'License not found.',   // Human-readable message
-    details: { ... }                 // Optional additional details
+    details: {}                      // Optional additional details
   }
 }
 ```
@@ -891,6 +937,7 @@ Common error codes:
 - `suspended` - License is suspended
 - `not_active` - License is not active (for example pending or canceled)
 - `seat_limit_exceeded` - All seats are in use
+- `organization_limit_reached` - The publisher cannot accept a new activation right now. Keep working devices connected and contact the software publisher.
 - `device_not_activated` - This device is not activated for the license
 - `activation_not_found` on deactivation HTTP 404 confirms the seat is absent. Older servers use the exact nested pair `not_found` and `Activation not found.` on HTTP 404. A generic `not_found` does not confirm release.
 - `rate_limit_exceeded` - Too many requests (HTTP 429)
@@ -980,7 +1027,7 @@ Use the self-hosted standalone ES module from the installation step.
 </head>
 <body>
   <script type="module">
-    import LicenseSeat from '/vendor/licenseseat/0.6.1.js';
+    import LicenseSeat from '/vendor/licenseseat/0.7.0.js';
 
     const sdk = new LicenseSeat({
       apiKey: 'your-api-key',

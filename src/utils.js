@@ -9,7 +9,7 @@ import CJSON from "canonical-json";
 /**
  * Parse active entitlements from a raw API payload into a consistent shape
  * @param {Object} [payload={}] - Raw payload from API or offline token
- * @returns {import('./types.js').Entitlement[]} Normalized entitlements array
+ * @returns {{key: string, expires_at: string|number|null, metadata: Object|null}[]} Entries with the original ISO 8601 or Unix-seconds expiry
  */
 export function parseActiveEntitlements(payload = {}) {
   // New v1 API uses "entitlements" or "active_entitlements"

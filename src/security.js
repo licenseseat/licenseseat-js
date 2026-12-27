@@ -8,6 +8,11 @@ const SAFE_KEY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 const SAFE_PRODUCT_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SENSITIVE_FIELD = /^(?:authorization|api[_-]?key|license[_-]?key|device[_-]?(?:id|fingerprint)|fingerprint|canonical|signature|public[_-]?key|private[_-]?key|token|certificate|metadata|ip[_-]?address)$/i;
 
+/**
+ * @template T
+ * @param {T} value
+ * @returns {value is T & Record<string, unknown>}
+ */
 export function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
