@@ -8,6 +8,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
 ### Changed
 
 - **TypeScript migration from 0.6.1.** Activation IDs support UUIDs and numbers. A fresh `ActivatedLicense` includes `activation.license`. During validation, read `ValidationResult.license` separately from the optional `ActivationDetails`. Handle missing or nullable dates, seat limits, product names and device fields. Narrow flat authentication errors before reading a nested error code.

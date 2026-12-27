@@ -28,12 +28,12 @@ The official JavaScript/TypeScript SDK for [LicenseSeat](https://licenseseat.com
 Named TypeScript imports from `@licenseseat/js` require 0.6.1 or later.
 Check the version you install. [GitHub releases](https://github.com/licenseseat/licenseseat-js/releases)
 and the [npm registry](https://www.npmjs.com/package/@licenseseat/js) can differ.
-If you use the 0.6.1 release archive, verify its published checksum first,
+If you use the 0.7.0 release archive, verify its published checksum first,
 then install the downloaded file. Keep the archive available to CI at the
 same relative path.
 
 ```bash
-npm install ./licenseseat-js-0.6.1.tgz
+npm install ./licenseseat-js-0.7.0.tgz
 ```
 
 ### npm / yarn / pnpm
@@ -54,13 +54,13 @@ pnpm add @licenseseat/js
 ### Standalone browser module
 
 Copy `node_modules/@licenseseat/js/dist/index.bundled.js` from the installed
-0.6.1 package to your site's `/vendor/licenseseat/0.6.1.js` path. The
+0.7.0 package to your site's `/vendor/licenseseat/0.7.0.js` path. The
 standalone file includes its dependencies. The regular package entry point
 needs a package resolver or import map.
 
 ```html
 <script type="module">
-  import LicenseSeat from '/vendor/licenseseat/0.6.1.js';
+  import LicenseSeat from '/vendor/licenseseat/0.7.0.js';
 
   const sdk = new LicenseSeat({
     apiKey: 'your-api-key',
@@ -149,7 +149,7 @@ continue to expose runtime values only. If you have 0.6.0 installed, use
 `Awaited<ReturnType<LicenseSeat['validateLicense']>>` for the validation
 result until you upgrade.
 
-#### Migrating TypeScript consumers from 0.6.1
+#### Migrating TypeScript consumers from 0.6.1 to 0.7.0
 
 The JavaScript behavior is unchanged. Check these assumptions in typed code
 and test fixtures before upgrading.
@@ -738,7 +738,7 @@ Telemetry is **enabled by default** and can be disabled at any time.
 | Field                | Type     | Example                | Description                                      |
 | -------------------- | -------- | ---------------------- | ------------------------------------------------ |
 | `sdk_name`           | `string` | `"js"`                 | Always `"js"` for this SDK                       |
-| `sdk_version`        | `string` | `"0.6.1"`              | SDK version                                      |
+| `sdk_version`        | `string` | `"0.7.0"`              | SDK version                                      |
 | `os_name`            | `string` | `"macOS"`              | Operating system name                            |
 | `os_version`         | `string` | `"14.2.1"`             | Operating system version                         |
 | `platform`           | `string` | `"browser"`            | Runtime platform (`browser`, `node`, `electron`, `react-native`, `deno`, `bun`) |
@@ -1027,7 +1027,7 @@ Use the self-hosted standalone ES module from the installation step.
 </head>
 <body>
   <script type="module">
-    import LicenseSeat from '/vendor/licenseseat/0.6.1.js';
+    import LicenseSeat from '/vendor/licenseseat/0.7.0.js';
 
     const sdk = new LicenseSeat({
       apiKey: 'your-api-key',
