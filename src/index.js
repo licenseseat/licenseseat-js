@@ -5,7 +5,7 @@
  * for apps, games, and plugins.
  *
  * @module @licenseseat/js
- * @version 0.6.0
+ * @version 0.6.1
  *
  * @example
  * ```js
@@ -40,8 +40,9 @@ export {
   resetSharedInstance,
 } from "./LicenseSeat.js";
 
-// Re-export types (empty module, but useful for documentation)
-export {} from "./types.js";
+// This module contains only JSDoc types. Its declarations are public,
+// while the JavaScript entry point gains no runtime values.
+export * from "./types.js";
 
 // Re-export error classes
 export { APIError, ConfigurationError, LicenseError, CryptoError } from "./errors.js";
