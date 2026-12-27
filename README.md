@@ -25,38 +25,33 @@ The official JavaScript/TypeScript SDK for [LicenseSeat](https://licenseseat.com
 
 ## Installation
 
-Named TypeScript imports from `@licenseseat/js` require 0.6.1 or later.
-Check the version you install. [GitHub releases](https://github.com/licenseseat/licenseseat-js/releases)
-and the [npm registry](https://www.npmjs.com/package/@licenseseat/js) can differ.
-If you use the 0.7.0 release archive, verify its published checksum first,
-then install the downloaded file. Keep the archive available to CI at the
-same relative path.
+Use the [GitHub 0.7.0 release](https://github.com/licenseseat/licenseseat-js/releases/tag/v0.7.0)
+for the examples below. The [npm registry](https://www.npmjs.com/package/@licenseseat/js)
+served 0.5.0 when this release shipped. Named TypeScript imports require
+0.6.1 or later.
+
+In your project, run these commands together with curl and shasum.
+Installation stops if the download fails or the SHA-256 checksum differs.
 
 ```bash
-npm install ./licenseseat-js-0.7.0.tgz
+curl -fL https://github.com/licenseseat/licenseseat-js/releases/download/v0.7.0/licenseseat-js-0.7.0.tgz -o licenseseat-js-0.7.0.tgz &&
+  printf '%s  %s\n' 55a9922c40c449f6a41e66be8220d593208c4063c2b5502a6f392f68dc3f7948 licenseseat-js-0.7.0.tgz | shasum -a 256 -c - &&
+  npm install ./licenseseat-js-0.7.0.tgz
 ```
 
-### npm / yarn / pnpm
-
-These commands install the version currently published to the registry.
-
-```bash
-# npm
-npm install @licenseseat/js
-
-# yarn
-yarn add @licenseseat/js
-
-# pnpm
-pnpm add @licenseseat/js
-```
+Commit the lockfile and keep the verified archive at the same relative
+path for clean installs and CI. The import name stays `@licenseseat/js`.
 
 ### Standalone browser module
 
-Copy `node_modules/@licenseseat/js/dist/index.bundled.js` from the installed
-0.7.0 package to your site's `/vendor/licenseseat/0.7.0.js` path. The
-standalone file includes its dependencies. The regular package entry point
-needs a package resolver or import map.
+If your site serves `public/` at its root, copy the installed bundle there.
+It includes its dependencies. The regular entry needs a package resolver
+or import map.
+
+```bash
+mkdir -p public/vendor/licenseseat
+cp node_modules/@licenseseat/js/dist/index.bundled.js public/vendor/licenseseat/0.7.0.js
+```
 
 ```html
 <script type="module">
@@ -88,36 +83,56 @@ to the SDK contract instead.
 
 ## Quick Start
 
+Use a product-scoped publishable key with `licenses:activate` and
+`licenses:validate`. Allow `licenses:heartbeat` for the default heartbeat.
+Use your actual `softwareVersion` if your plan checks versions.
+
+Call `restorePro()` on startup. A missing record, a denial or a rejected
+promise grants no access. Keep Pro disabled and offer recovery. Call
+`activatePro()` only when the user explicitly submits a license key.
+
 ### JavaScript (ESM)
 
 ```javascript
-import LicenseSeat from '@licenseseat/js';
+import LicenseSeat, { LicenseCache } from '@licenseseat/js';
 
-// Create SDK instance
-const sdk = new LicenseSeat({
-  apiKey: 'your-api-key',
-  productSlug: 'your-product',  // Required: Your product slug
-  debug: true
+export const sdk = new LicenseSeat({
+  apiKey: 'pk_live_your_publishable_key',
+  productSlug: 'your-product',
+  softwareVersion: '1.2.0',
+  telemetryEnabled: false,
+  autoInitialize: false
 });
 
-// Activate a license
-await sdk.activate('YOUR-LICENSE-KEY');
-
-// Check entitlements (simple boolean)
-if (sdk.hasEntitlement('pro')) {
-  // Enable pro features
+async function checkPro(licenseKey, deviceId) {
+  const result = await sdk.validateLicense(licenseKey, { deviceId });
+  return result.valid && sdk.hasEntitlement('pro');
 }
 
-// Get current status
-const status = sdk.getStatus();
-console.log(status);
-// { status: 'active', license: '...', entitlements: [...] }
+export async function restorePro() {
+  const saved = new LicenseCache().getLicense();
+  if (!saved) return false;
+  return checkPro(saved.license_key, saved.device_id);
+}
+
+export async function activatePro(licenseKey, options = {}) {
+  const installed = await sdk.activate(licenseKey, options);
+  return checkPro(licenseKey, installed.device_id);
+}
 ```
+
+These examples set `autoInitialize: false` to await a single validation
+instead of racing the background check. Use the same `storagePrefix` for
+`LicenseCache` and the SDK if you customize it. Browser storage supplies an
+installation ID. In Node.js, pass `{ deviceId: installationId }` to
+`activatePro` and reuse that ID across launches. Call `sdk.destroy()` to stop
+timers when closing the app. This leaves the activation in place.
 
 ### TypeScript
 
 ```typescript
 import LicenseSeat, {
+  LicenseCache,
   type LicenseSeatConfig,
   type ValidationResult,
   type EntitlementCheckResult,
@@ -125,24 +140,35 @@ import LicenseSeat, {
 } from '@licenseseat/js';
 
 const config: LicenseSeatConfig = {
-  apiKey: 'your-api-key',
+  apiKey: 'pk_live_your_publishable_key',
   productSlug: 'your-product',
   softwareVersion: '1.2.0',
-  telemetryEnabled: false
+  telemetryEnabled: false,
+  autoInitialize: false
 };
 
-const sdk = new LicenseSeat(config);
+export const sdk = new LicenseSeat(config);
 
-// Run once from the activation form. Reuse the same installation ID later.
-export async function activatePro(licenseKey: string, deviceId: string) {
-  await sdk.activate(licenseKey, { deviceId });
+async function checkPro(licenseKey: string, deviceId: string) {
   const result: ValidationResult = await sdk.validateLicense(licenseKey, { deviceId });
   const status: LicenseStatus = sdk.getStatus();
   const pro: EntitlementCheckResult = sdk.checkEntitlement('pro');
   return { status: status.status, hasPro: result.valid && pro.active };
 }
+
+export async function restorePro() {
+  const saved = new LicenseCache().getLicense();
+  if (!saved) return { status: sdk.getStatus().status, hasPro: false };
+  return checkPro(saved.license_key, saved.device_id);
+}
+
+export async function activatePro(licenseKey: string, deviceId: string) {
+  await sdk.activate(licenseKey, { deviceId });
+  return checkPro(licenseKey, deviceId);
+}
 ```
 
+Check `hasPro` on the returned object before enabling Pro.
 Import types with `import type` or the inline `type` modifier. The package
 includes its own declarations. JavaScript imports and the browser module
 continue to expose runtime values only. If you have 0.6.0 installed, use
@@ -458,13 +484,13 @@ Send a heartbeat to report that the current device is still active. Heartbeats a
 ```javascript
 try {
   const result = await sdk.heartbeat();
-  console.log('Heartbeat received at:', result.received_at);
+  if (result) console.log('Heartbeat received at:', result.received_at);
 } catch (error) {
   console.error('Heartbeat failed:', error);
 }
 ```
 
-Returns `undefined` if no active license is cached. When auto-heartbeat is enabled (the default), the SDK sends heartbeats every 5 minutes while a license is active. Auto-heartbeat starts automatically after `activate()` or when the SDK initializes with a cached license.
+Returns `undefined` if no active license is cached. When auto-heartbeat is enabled (the default), the SDK sends heartbeats every 5 minutes while a license is active. It starts after activation or successful online revalidation of a saved license.
 
 To disable auto-heartbeat, set `heartbeatInterval: 0` in the configuration.
 
@@ -487,7 +513,10 @@ sdk.destroy();
 
 #### `sdk.initialize()`
 
-Manually initialize the SDK (only needed if `autoInitialize: false`).
+With `autoInitialize: false`, call `initialize()` to opt into background
+validation. It returns immediately. A cached license can be `pending`
+until validation finishes. Subscribe to validation events before calling
+it, or use the explicit validation flow in the quick start.
 
 ```javascript
 const sdk = new LicenseSeat({
@@ -567,7 +596,7 @@ sdk.off('activation:success', handler);
 For applications that need a shared SDK instance:
 
 ```javascript
-import { configure, getSharedInstance, resetSharedInstance } from '@licenseseat/js';
+import { configure, getSharedInstance } from '@licenseseat/js';
 
 // Configure once at app startup
 configure({
@@ -575,12 +604,12 @@ configure({
   productSlug: 'your-product'
 });
 
-// Use anywhere in your app
-const sdk = getSharedInstance();
-await sdk.activate('LICENSE-KEY');
+// Recheck at the point of use, including after background validation.
+export function hasPro() {
+  return getSharedInstance().hasEntitlement('pro');
+}
 
-// Reset if needed
-resetSharedInstance();
+// resetSharedInstance() clears stored state. Reserve it for an explicit reset.
 ```
 
 ---
@@ -829,7 +858,7 @@ The SDK sends periodic heartbeat signals to let the server know a device is stil
 
 ### How It Works
 
-- After a license is activated (or when the SDK initializes with a cached license), a heartbeat timer starts automatically.
+- After activation or successful online revalidation, a heartbeat timer starts automatically.
 - The default interval is **5 minutes** (`300000` ms), configurable via `heartbeatInterval`.
 - Each heartbeat sends the current `device_id` to the server.
 - Heartbeats also run alongside auto-validation cycles.
@@ -871,27 +900,25 @@ sdk.on('heartbeat:success', (data) => {
 
 ### Heartbeat Lifecycle
 
-- **Starts** automatically after `sdk.activate()` succeeds, or on SDK init if a cached license exists.
+- **Starts** automatically after `sdk.activate()` succeeds, or after successful online revalidation of a cached license.
 - **Stops** automatically when `sdk.deactivate()`, `sdk.reset()`, or `sdk.destroy()` is called.
-- Heartbeat failures are logged (in debug mode) but do not throw or interrupt the SDK.
+- Scheduled heartbeats catch request errors. A manual `heartbeat()` call can reject.
 
 ---
 
 ## Error Handling
 
-The SDK exports custom error classes for precise error handling:
+Call this helper from a catch block when a license request fails.
 
 ```javascript
-import LicenseSeat, {
+import {
   APIError,
   LicenseError,
   ConfigurationError,
   CryptoError
 } from '@licenseseat/js';
 
-try {
-  await sdk.activate('INVALID-KEY');
-} catch (error) {
+export function reportLicenseError(error) {
   if (error instanceof APIError) {
     console.log('HTTP Status:', error.status);
     const problem = error.data?.error;
@@ -903,6 +930,10 @@ try {
     console.log('License error:', error.code);
   } else if (error instanceof ConfigurationError) {
     console.log('Config error:', error.message);
+  } else if (error instanceof CryptoError) {
+    console.log('Offline verification failed.');
+  } else {
+    throw error;
   }
 }
 ```
@@ -961,13 +992,21 @@ import { webcrypto } from "node:crypto";
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 const { default: LicenseSeat } = await import("@licenseseat/js");
 
-const client = new LicenseSeat({
+export const client = new LicenseSeat({
   apiKey: process.env.LICENSESEAT_API_KEY,
   productSlug: "your-product",
   telemetryEnabled: false,
 });
-await client.activate(licenseKey, { deviceId: installationId });
+// Call only on explicit user submission, with a saved ID of 8–255 characters.
+export async function activatePro(licenseKey, installationId) {
+  const options = { deviceId: installationId };
+  await client.activate(licenseKey, options);
+  const result = await client.validateLicense(licenseKey, options);
+  return result.valid && client.hasEntitlement('pro');
+}
 ```
+
+Call `client.destroy()` at shutdown to stop timers.
 
 Run the development suite on a current Node 22 or 24 release. CI also runs the built package on Node 18 without browser shims.
 
@@ -1015,7 +1054,7 @@ import type {
 } from '@licenseseat/js';
 ```
 
-### For CDN/Browser Users
+### For browser users
 
 Use the self-hosted standalone ES module from the installation step.
 
@@ -1030,30 +1069,46 @@ Use the self-hosted standalone ES module from the installation step.
     import LicenseSeat from '/vendor/licenseseat/0.7.0.js';
 
     const sdk = new LicenseSeat({
-      apiKey: 'your-api-key',
+      apiKey: 'pk_live_your_publishable_key',
       productSlug: 'your-product',
-      debug: true
+      autoInitialize: false,
+      telemetryEnabled: false
     });
+    const button = document.getElementById('activate-btn');
+    const status = document.getElementById('status');
 
-    // Check for existing license
-    const status = sdk.getStatus();
-    if (status.status === 'active') {
-      console.log('Already licensed!');
+    function report(message) {
+      status.textContent = message;
+      button.disabled = false;
     }
 
-    // Activate (example with user input)
-    document.getElementById('activate-btn').onclick = async () => {
-      const key = document.getElementById('license-key').value;
+    sdk.on('license:loaded', () => {
+      button.disabled = true;
+      status.textContent = 'Checking saved license…';
+    });
+    sdk.on('validation:success', () => {
+      report(sdk.hasEntitlement('pro') ? 'Pro enabled.' : 'No Pro entitlement.');
+    });
+    sdk.on('validation:failed', () => report('No access. Check your license.'));
+    sdk.on('validation:error', () => report('Could not validate. Try again later.'));
+    sdk.initialize();
+
+    button.onclick = async () => {
+      const key = document.getElementById('license-key').value.trim();
+      if (!key) return;
+      button.disabled = true;
+      status.textContent = 'Checking license…';
       try {
         await sdk.activate(key);
-        alert('License activated!');
-      } catch (e) {
-        alert('Activation failed: ' + e.message);
+        await sdk.validateLicense(key);
+      } catch {
+        report('Could not activate or validate. Check your license and connection.');
       }
     };
   </script>
 
-  <input id="license-key" placeholder="Enter license key" />
+  <p id="status" role="status">No license loaded.</p>
+  <input id="license-key" type="password" placeholder="Enter license key" />
   <button id="activate-btn">Activate</button>
 </body>
 </html>
@@ -1089,47 +1144,16 @@ npm install
 
 ### Integration Tests
 
-The SDK includes comprehensive integration tests that run against the live LicenseSeat API. These tests verify real-world functionality including activation, validation, deactivation, and offline cryptographic operations.
+Use `npm test` for the mocked SDK tests. The repository's live tools are
+separate from the installable archive. They contact the service and can
+activate or release a seat. Use only a disposable test product and license.
 
-#### Running Integration Tests (Node.js)
-
-```bash
-# Set environment variables
-export LICENSESEAT_API_KEY="ls_your_api_key_here"
-export LICENSESEAT_PRODUCT_SLUG="your-product"
-export LICENSESEAT_LICENSE_KEY="YOUR-LICENSE-KEY"
-
-# Run the tests
-node test-live.mjs
-```
-
-Or with inline environment variables:
-
-```bash
-LICENSESEAT_API_KEY=ls_xxx LICENSESEAT_PRODUCT_SLUG=my-app LICENSESEAT_LICENSE_KEY=XXX-XXX node test-live.mjs
-```
-
-#### Running Integration Tests (Browser)
-
-Open `test-live.html` in a browser. You'll be prompted to enter your credentials:
-
-1. **API Key** - Your LicenseSeat API key (starts with `ls_`)
-2. **Product Slug** - Your product identifier
-3. **License Key** - A valid license key for testing
-
-Credentials are stored in `localStorage` for convenience during development.
-
-#### What the Integration Tests Cover
-
-| Category | Tests |
-|----------|-------|
-| **Initialization** | SDK setup, configuration defaults |
-| **Activation** | License activation, device ID generation |
-| **Validation** | Online validation, entitlement checking |
-| **Deactivation** | License deactivation, cache clearing |
-| **Offline Crypto** | Ed25519 signature verification, offline token fetching, tamper detection |
-| **Error Handling** | Invalid licenses, missing config |
-| **Singleton** | Shared instance pattern |
+- `test-live.mjs` requires a built checkout and the environment variables
+  `LICENSESEAT_API_KEY`, `LICENSESEAT_PRODUCT_SLUG` and `LICENSESEAT_LICENSE_KEY`.
+  Use a scoped publishable key.
+- `test-live.html` loads an unversioned registry-backed CDN module, saves
+  inputs and clears browser storage for its origin. Keep it on an isolated
+  test origin. Use the self-hosted browser example above to check 0.7.0.
 
 ### Project Structure
 
@@ -1232,18 +1256,9 @@ This ensures:
 
 ### CDN Distribution
 
-Before using a registry-backed CDN, check that the required version and
-file are available on npm. For GitHub-only releases, self-host the bundled
-file from the release archive.
-
-| CDN          | URL                                                          |
-| ------------ | ------------------------------------------------------------ |
-| **esm.sh**   | `https://esm.sh/@licenseseat/js`                             |
-| **unpkg**    | `https://unpkg.com/@licenseseat/js/dist/index.bundled.js`            |
-| **jsDelivr** | `https://cdn.jsdelivr.net/npm/@licenseseat/js/dist/index.bundled.js` |
-| **Skypack**  | `https://cdn.skypack.dev/@licenseseat/js`                    |
-
-Pin the verified version in production to avoid an unexpected upgrade.
+Registry-backed CDNs cannot provide 0.7.0 until it is published on npm.
+For this release, self-host the verified standalone module as shown in
+[Installation](#installation).
 
 ### Self-Hosting
 
@@ -1328,7 +1343,7 @@ This version introduces the v1 API with significant changes:
    await sdk.activate('KEY', { deviceIdentifier: 'id' });
 
    // After
-   await sdk.activate('KEY', { deviceId: 'id' });
+   await sdk.activate('KEY', { deviceId: 'custom-device-id' });
    ```
 
 3. **Update response field access:**
