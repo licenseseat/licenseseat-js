@@ -64,6 +64,9 @@ jobs:
       - name: Build npm, browser and TypeScript artifacts
         run: npm run build
 
+      - name: Check packed TypeScript consumers (Node ESM and bundlers)
+        run: npm run test:types
+
       - name: Verify build artifacts
         run: |
           test -f dist/index.js || (echo "dist/index.js not found" && exit 1)

@@ -25,7 +25,20 @@ The official JavaScript/TypeScript SDK for [LicenseSeat](https://licenseseat.com
 
 ## Installation
 
+Named TypeScript imports from `@licenseseat/js` require 0.6.1 or later.
+Check the version you install. [GitHub releases](https://github.com/licenseseat/licenseseat-js/releases)
+and the [npm registry](https://www.npmjs.com/package/@licenseseat/js) can differ.
+If you use the 0.6.1 release archive, verify its published checksum first,
+then install the downloaded file. Keep the archive available to CI at the
+same relative path.
+
+```bash
+npm install ./licenseseat-js-0.6.1.tgz
+```
+
 ### npm / yarn / pnpm
+
+These commands install the version currently published to the registry.
 
 ```bash
 # npm
@@ -38,29 +51,21 @@ yarn add @licenseseat/js
 pnpm add @licenseseat/js
 ```
 
-### CDN (Browser)
+### Standalone browser module
 
-Use the standalone browser bundle for a direct CDN import. The npm entry point relies on package resolution by a bundler or an import map.
+Copy `node_modules/@licenseseat/js/dist/index.bundled.js` from the installed
+0.6.1 package to your site's `/vendor/licenseseat/0.6.1.js` path. The
+standalone file includes its dependencies. The regular package entry point
+needs a package resolver or import map.
 
 ```html
-<!-- ESM via esm.sh -->
 <script type="module">
-  import LicenseSeat from 'https://esm.sh/@licenseseat/js';
+  import LicenseSeat from '/vendor/licenseseat/0.6.1.js';
 
   const sdk = new LicenseSeat({
     apiKey: 'your-api-key',
     productSlug: 'your-product'
   });
-</script>
-
-<!-- ESM via unpkg -->
-<script type="module">
-  import LicenseSeat from 'https://unpkg.com/@licenseseat/js/dist/index.bundled.js';
-</script>
-
-<!-- ESM via jsDelivr -->
-<script type="module">
-  import LicenseSeat from 'https://cdn.jsdelivr.net/npm/@licenseseat/js/dist/index.bundled.js';
 </script>
 ```
 
@@ -122,18 +127,27 @@ import LicenseSeat, {
 const config: LicenseSeatConfig = {
   apiKey: 'your-api-key',
   productSlug: 'your-product',
-  debug: true
+  softwareVersion: '1.2.0',
+  telemetryEnabled: false
 };
 
 const sdk = new LicenseSeat(config);
 
-// Full type inference
-const result: ValidationResult = await sdk.validateLicense('LICENSE-KEY');
-const status: LicenseStatus = sdk.getStatus();
-const hasPro: boolean = sdk.hasEntitlement('pro');
+// Run once from the activation form. Reuse the same installation ID later.
+export async function activatePro(licenseKey: string, deviceId: string) {
+  await sdk.activate(licenseKey, { deviceId });
+  const result: ValidationResult = await sdk.validateLicense(licenseKey, { deviceId });
+  const status: LicenseStatus = sdk.getStatus();
+  const pro: EntitlementCheckResult = sdk.checkEntitlement('pro');
+  return { status: status.status, hasPro: result.valid && pro.active };
+}
 ```
 
-TypeScript users get full type support automatically – the package includes generated `.d.ts` declaration files.
+Import types with `import type` or the inline `type` modifier. The package
+includes its own declarations. JavaScript imports and the browser module
+continue to expose runtime values only. If you have 0.6.0 installed, use
+`Awaited<ReturnType<LicenseSeat['validateLicense']>>` for the validation
+result until you upgrade.
 
 ### Security model
 
@@ -185,9 +199,7 @@ const sdk = new LicenseSeat({
   maxOfflineDays: 0,                          // Max days offline (0 = disabled)
   offlineLicenseRefreshInterval: 259200000,   // 72 hours
   maxClockSkewMs: 300000,                     // 5 minutes
-  signingPublicKeys: {                        // Trusted Ed25519 keys for persistent offline use
-    'key-id-001': 'base64url-encoded-32-byte-public-key'
-  },
+  signingPublicKeys: {},                       // Pin trusted public keys before offline use
 
   // Network
   maxRetries: 3,                              // Retry attempts for failed requests
@@ -536,6 +548,9 @@ resetSharedInstance();
 
 The SDK supports offline license validation using cryptographically signed offline tokens (Ed25519).
 
+Load the signing key ID and matching Base64 public key from trusted app
+configuration before constructing the SDK.
+
 ```javascript
 const sdk = new LicenseSeat({
   apiKey: 'your-key',
@@ -543,16 +558,16 @@ const sdk = new LicenseSeat({
   offlineFallbackEnabled: true,  // Enable offline fallback
   maxOfflineDays: 7,             // Allow at most 7 days offline
   signingPublicKeys: {
-    'key-id-001': 'base64url-encoded-32-byte-public-key'
+    [signingKeyId]: publicKeyBase64
   }
 });
 
 // After activation, offline assets are automatically synced
 await sdk.activate('LICENSE-KEY');
 
-// Later, even offline, validation will work using cached data
+// Require a valid cached decision before granting offline access.
 const result = await sdk.validateLicense('LICENSE-KEY');
-if (result.offline) {
+if (result.valid && result.offline) {
   console.log('Validated offline');
 }
 ```
@@ -682,7 +697,7 @@ Telemetry is **enabled by default** and can be disabled at any time.
 | Field                | Type     | Example                | Description                                      |
 | -------------------- | -------- | ---------------------- | ------------------------------------------------ |
 | `sdk_name`           | `string` | `"js"`                 | Always `"js"` for this SDK                       |
-| `sdk_version`        | `string` | `"0.6.0"`              | SDK version                                      |
+| `sdk_version`        | `string` | `"0.6.1"`              | SDK version                                      |
 | `os_name`            | `string` | `"macOS"`              | Operating system name                            |
 | `os_version`         | `string` | `"14.2.1"`             | Operating system version                         |
 | `platform`           | `string` | `"browser"`            | Runtime platform (`browser`, `node`, `electron`, `react-native`, `deno`, `bun`) |
@@ -877,7 +892,7 @@ Common error codes:
 - `not_active` - License is not active (for example pending or canceled)
 - `seat_limit_exceeded` - All seats are in use
 - `device_not_activated` - This device is not activated for the license
-- `not_found` - No activation for this device (deactivation; the SDK treats it as already deactivated)
+- `activation_not_found` on deactivation HTTP 404 confirms the seat is absent. Older servers use the exact nested pair `not_found` and `Activation not found.` on HTTP 404. A generic `not_found` does not confirm release.
 - `rate_limit_exceeded` - Too many requests (HTTP 429)
 
 Activating an already-activated device returns the existing activation. Authentication failures (401/403) have a flat body such as `{ "error": "invalid_token", "message": "..." }`.
@@ -955,7 +970,7 @@ import type {
 
 ### For CDN/Browser Users
 
-Use ES modules via CDN:
+Use the self-hosted standalone ES module from the installation step.
 
 ```html
 <!DOCTYPE html>
@@ -965,7 +980,7 @@ Use ES modules via CDN:
 </head>
 <body>
   <script type="module">
-    import LicenseSeat from 'https://esm.sh/@licenseseat/js';
+    import LicenseSeat from '/vendor/licenseseat/0.6.1.js';
 
     const sdk = new LicenseSeat({
       apiKey: 'your-api-key',
@@ -1023,6 +1038,7 @@ npm install
 | `npm run test:watch`    | Run tests in watch mode                   |
 | `npm run test:coverage` | Run tests with coverage report            |
 | `npm run typecheck`     | Type-check without emitting               |
+| `npm run test:types`    | After building, compile packed Node ESM and bundler consumers |
 
 ### Integration Tests
 
@@ -1117,8 +1133,8 @@ licenseseat-js/
    # Check what will be published
    npm pack --dry-run
 
-   # Verify TypeScript types
-   ls dist/types/
+   # Verify TypeScript imports and field types from the packed archive
+   npm run test:types
    ```
 
 4. **Publish**:
@@ -1155,8 +1171,8 @@ Users receive:
   "types": "dist/types/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/types/index.d.ts"
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
     }
   }
 }
@@ -1169,7 +1185,9 @@ This ensures:
 
 ### CDN Distribution
 
-Once published to npm, the package is automatically available on CDNs:
+Before using a registry-backed CDN, check that the required version and
+file are available on npm. For GitHub-only releases, self-host the bundled
+file from the release archive.
 
 | CDN          | URL                                                          |
 | ------------ | ------------------------------------------------------------ |
@@ -1178,12 +1196,7 @@ Once published to npm, the package is automatically available on CDNs:
 | **jsDelivr** | `https://cdn.jsdelivr.net/npm/@licenseseat/js/dist/index.bundled.js` |
 | **Skypack**  | `https://cdn.skypack.dev/@licenseseat/js`                    |
 
-**Version pinning** (recommended for production):
-```html
-<script type="module">
-  import LicenseSeat from 'https://esm.sh/@licenseseat/js@0.6.0';
-</script>
-```
+Pin the verified version in production to avoid an unexpected upgrade.
 
 ### Self-Hosting
 

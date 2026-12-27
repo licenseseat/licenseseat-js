@@ -8,6 +8,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-27
+
+### Fixed
+
+- Export the SDK's public TypeScript declarations from `@licenseseat/js`, including `LicenseSeatConfig`, `ValidationResult`, `EntitlementCheckResult` and `LicenseStatus`. TypeScript resolves the declaration entry before the JavaScript entry in Node ESM and bundler projects.
+- Check the packed archive in CI with strict TypeScript consumers. The JavaScript exports and licensing behavior are unchanged.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added

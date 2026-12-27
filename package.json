@@ -1,14 +1,14 @@
 {
   "name": "@licenseseat/js",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Official JavaScript SDK for LicenseSeat – simple, secure software licensing.",
   "main": "dist/index.js",
   "module": "dist/index.js",
   "types": "dist/types/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/types/index.d.ts"
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
     }
   },
   "files": [
@@ -26,6 +26,7 @@
     "dev": "esbuild src/index.js --bundle --format=esm --outfile=dist/index.js --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:types": "node tests/package-types.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "lint": "eslint src/ tests/ scripts/ vitest.config.js eslint.config.js",
