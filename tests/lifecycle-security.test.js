@@ -6,6 +6,8 @@ import { APIError, ConfigurationError } from "../src/errors.js";
 import {
   buildMockOfflineToken,
   mockData,
+  mockActivationResponse,
+  mockDeactivationResponse,
   mockLicenseObject,
   mockValidValidationResponse,
 } from "./mocks/handlers.js";
@@ -47,6 +49,48 @@ describe("SDK lifecycle security", () => {
     return instance;
   }
 
+  it.each(["activate", "validate", "offline-token", "machine-file", "heartbeat", "deactivate"])(
+    "sends a telemetry-independent software version only for gated actions (%s)",
+    async (action) => {
+      const instance = create({ softwareVersion: "3.2.1", appVersion: "4.0" });
+      let received;
+      server.use(http.post(`${API_BASE}/products/:slug/licenses/${action}`, async ({ request }) => {
+        received = await request.json();
+        return HttpResponse.json({ ok: true });
+      }));
+      await instance.apiCall(instance.licenseActionPath(action), {
+        method: "POST",
+        body: { license_key: mockData.validLicenseKey },
+      });
+      expect(received).not.toHaveProperty("telemetry");
+      if (action === "deactivate") {
+        expect(received).not.toHaveProperty("software_version");
+      } else {
+        expect(received.software_version).toBe("3.2.1");
+      }
+    }
+  );
+
+  it("does not promote a telemetry version to an explicit declaration", async () => {
+    const instance = create({ appVersion: "4.0" });
+    let received;
+    server.use(http.post(`${API_BASE}/products/:slug/licenses/validate`, async ({ request }) => {
+      received = await request.json();
+      return HttpResponse.json({ object: "validation_result", valid: false, code: "version_not_entitled" });
+    }));
+    const response = await instance.validateLicense(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+    expect(response).toMatchObject({ valid: false, code: "version_not_entitled" });
+    expect(received).not.toHaveProperty("telemetry");
+    expect(received).not.toHaveProperty("software_version");
+  });
+
+  it.each(["", "a".repeat(65), "1 2", "1\n2", "été", 15])(
+    "rejects an invalid software version (%j) before sending",
+    (softwareVersion) => {
+      expect(() => create({ softwareVersion })).toThrow(/softwareVersion/);
+    }
+  );
+
   async function prepareOffline(prefix = "offline_", overrides = {}) {
     const instance = create({
       storagePrefix: prefix,
@@ -68,6 +112,100 @@ describe("SDK lifecycle security", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("expires a running trial without waiting for the next validation and accepts a later renewal", async () => {
+    const instance = create();
+    const cutoff = Date.now() + 60_000;
+    const license = {
+      ...mockLicenseObject,
+      expires_at: new Date(cutoff).toISOString(),
+      metadata: { demo: true, upgrade_url: "https://example.test/upgrade" },
+    };
+    vi.spyOn(instance, "apiCall")
+      .mockResolvedValueOnce({ ...mockActivationResponse, license })
+      .mockResolvedValueOnce({ ...mockValidValidationResponse, license: mockLicenseObject });
+    await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+    vi.useFakeTimers();
+    vi.setSystemTime(cutoff - 1);
+    expect(instance.hasEntitlement("pro")).toBe(true);
+    vi.setSystemTime(cutoff);
+    expect(instance.hasEntitlement("pro")).toBe(false);
+    expect(instance.getStatus()).toMatchObject({ status: "invalid", message: "license_expired" });
+    vi.setSystemTime(cutoff - 5_000);
+    expect(instance.hasEntitlement("pro")).toBe(false);
+    await instance.validateLicense(mockData.validLicenseKey);
+    expect(instance.getStatus().status).toBe("active");
+  });
+
+  it.each([1, 30])("checks the earliest signed and local offline deadline at runtime (%i days)", async (days) => {
+    const instance = await prepareOffline("runtime_offline_", { maxOfflineDays: days });
+    server.use(http.post(`${API_BASE}/products/:slug/licenses/validate`, () => HttpResponse.error()));
+    const token = instance.cache.getOfflineToken().token;
+    const deadline = Math.min(token.exp, token.iat + days * 86_400) * 1_000;
+    const result = await instance.validateLicense(mockData.validLicenseKey);
+    expect(result).toMatchObject({ valid: true, offline: true });
+    vi.useFakeTimers();
+    vi.setSystemTime(deadline - 1);
+    expect(instance.hasEntitlement("pro")).toBe(true);
+    vi.setSystemTime(deadline);
+    expect(instance.getStatus()).toMatchObject({ status: "offline-invalid", message: "offline_expired" });
+    expect(instance.hasEntitlement("pro")).toBe(false);
+  });
+
+  it("keeps a validation, its feature list and activation identity independent of caller edits", async () => {
+    const instance = create();
+    const activation = await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+    activation.device_id = "discarded-test-edit";
+    activation.activation.license.active_entitlements.length = 0;
+    expect(instance.getStatus().device).toBe(mockData.deviceId);
+    expect(instance.hasEntitlement("pro")).toBe(true);
+    const validation = await instance.validateLicense(mockData.validLicenseKey);
+    validation.active_entitlements.push({ key: "unexpected" });
+    instance.getStatus().entitlements.push({ key: "extra" });
+    instance.checkEntitlement("pro").entitlement.key = "edited";
+    expect(instance.hasEntitlement("pro")).toBe(true);
+    for (const key of ["unexpected", "extra", "edited"]) expect(instance.hasEntitlement(key)).toBe(false);
+  });
+
+  it("filters expired entitlements in status while the perpetual license remains active", async () => {
+    const instance = create();
+    await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 31 * 86_400_000);
+    expect(instance.getStatus().entitlements.map((entry) => entry.key)).toEqual(["pro"]);
+    expect(instance.checkEntitlement("beta").reason).toBe("expired");
+  });
+
+  it("allows timer retries after a validation or heartbeat throws", async () => {
+    const instance = create({ autoValidateInterval: 100, heartbeatInterval: 100 });
+    vi.useFakeTimers();
+    vi.spyOn(instance, "apiCall").mockResolvedValue(mockActivationResponse);
+    await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+    const validation = vi.spyOn(instance, "validateLicense")
+      .mockRejectedValueOnce(new Error("lost connection"))
+      .mockResolvedValueOnce({ valid: true, offline: true })
+      .mockResolvedValue({ valid: true, offline: false });
+    const heartbeat = vi.spyOn(instance, "heartbeat").mockRejectedValue(new Error("offline"));
+    const failed = vi.fn();
+    instance.on("validation:auto-failed", failed);
+    await vi.advanceTimersByTimeAsync(310);
+    expect(validation).toHaveBeenCalledTimes(3);
+    expect(failed).toHaveBeenCalledOnce();
+    expect(heartbeat).toHaveBeenCalledTimes(4);
+  });
+
+  it("reports failed revalidation after a reconnect without restoring access", async () => {
+    const instance = create({ networkRecheckInterval: 10 });
+    vi.useFakeTimers();
+    instance.online = false;
+    instance.currentLicense = { license_key: mockData.validLicenseKey };
+    vi.spyOn(instance, "apiCall").mockResolvedValue({ status: "healthy" });
+    vi.spyOn(instance, "validateLicense").mockRejectedValue(new Error("connection interrupted"));
+    instance.startConnectivityPolling();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(instance.connectivityTimer).toBeNull();
+    expect(instance.hasEntitlement("pro")).toBe(false);
   });
 
   it("revalidates cached identity online before restoring authority", async () => {
@@ -133,9 +271,158 @@ describe("SDK lifecycle security", () => {
     }
   );
 
+  it.each(["device_not_activated", "version_not_entitled", "seat_limit_exceeded"])(
+    "keeps a heartbeat refusal (%s) effective across a subsequent connection failure", async (code) => {
+      const instance = await prepareOffline("heartbeat_refusal_");
+      server.use(http.post(`${API_BASE}/products/:slug/licenses/heartbeat`, () =>
+        HttpResponse.json({ error: { code, message: "Denied" } }, { status: 422 })
+      ));
+      await expect(instance.heartbeat()).rejects.toMatchObject({ status: 422 });
+      await expect(instance.verifyCachedOffline()).resolves.toMatchObject({ valid: false, code });
+      expect(instance.hasEntitlement("pro")).toBe(false);
+      await instance.validateLicense(mockData.validLicenseKey);
+      expect(instance.hasEntitlement("pro")).toBe(true);
+    }
+  );
+
+  describe("offline token readiness", () => {
+    const options = {
+      storagePrefix: "ready_",
+      offlineFallbackEnabled: true,
+      maxOfflineDays: 30,
+      signingPublicKeys: { [mockData.keyId]: mockData.publicKey },
+    };
+
+    it.each(["absent", "blocked", "quota", "ignored", "unreadable"])(
+      "keeps online access without reporting a cached token when storage is %s",
+      async (failure) => {
+        const storage = globalThis.localStorage;
+        const blocked = () => { throw new Error("storage blocked"); };
+        let instance;
+        try {
+          if (failure === "absent") globalThis.localStorage = undefined;
+          if (failure === "blocked") {
+            globalThis.localStorage = { getItem: blocked, setItem: blocked, removeItem: blocked };
+          }
+          instance = create(options);
+        } finally {
+          globalThis.localStorage = storage;
+        }
+        if (failure === "quota" || failure === "ignored") {
+          const write = storage.setItem.bind(storage);
+          vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+            if (key !== "ready_offline_token") return write(key, value);
+            if (failure === "quota") throw new Error("quota exceeded");
+          });
+        }
+        if (failure === "unreadable") {
+          const read = storage.getItem.bind(storage);
+          vi.spyOn(storage, "getItem").mockImplementation((key) =>
+            key === "ready_offline_token" ? blocked() : read(key)
+          );
+        }
+        const fetched = vi.fn();
+        const ready = vi.fn();
+        instance.on("offlineToken:fetched", fetched);
+        instance.on("offlineToken:ready", ready);
+        await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+        await expect(instance.syncOfflineAssets()).resolves.toBeUndefined();
+        expect(fetched).toHaveBeenCalled();
+        expect(ready).not.toHaveBeenCalled();
+        await expect(instance.verifyCachedOffline()).resolves.toMatchObject({
+          valid: false, code: "no_offline_token",
+        });
+        expect(instance.getStatus().status).toBe("active");
+        expect(instance.hasEntitlement("pro")).toBe(true);
+      }
+    );
+
+    it("does not mistake an older token for the replacement and reports readiness after a retry", async () => {
+      const instance = await prepareOffline(options.storagePrefix);
+      const old = instance.cache.getOfflineToken();
+      const write = localStorage.setItem.bind(localStorage);
+      const ignored = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+        if (key !== "ready_offline_token") write(key, value);
+      });
+      const ready = vi.fn();
+      instance.on("offlineToken:ready", ready);
+      const paid = "LS-PAID-REPLACEMENT";
+      await instance.activate(paid, { deviceId: mockData.deviceId });
+      await instance.syncOfflineAssets();
+      expect(instance.cache.getOfflineToken().canonical).toBe(old.canonical);
+      expect(ready).not.toHaveBeenCalled();
+      expect(instance.getStatus().status).toBe("active");
+      expect(instance.hasEntitlement("pro")).toBe(true);
+
+      ignored.mockRestore();
+      await expect(instance.syncOfflineAssets()).resolves.toBeUndefined();
+      const current = instance.cache.getOfflineToken();
+      expect(current.token.license_key).toBe(paid);
+      expect(current.signature.key_id).toBe(old.signature.key_id);
+      expect(ready).toHaveBeenCalledExactlyOnceWith({ kid: current.signature.key_id, exp: current.token.exp });
+      await expect(instance.verifyCachedOffline()).resolves.toMatchObject({ valid: true, offline: true });
+      expect(instance.getStatus().status).toBe("active");
+    });
+  });
+
+  it("awaits the running refresh for the same activation without issuing a second request", async () => {
+    const instance = await prepareOffline("join_");
+    const gate = deferred();
+    const token = instance.cache.getOfflineToken();
+    const fetchToken = vi.spyOn(instance, "getOfflineToken").mockReturnValueOnce(gate.promise);
+    const first = instance.syncOfflineAssets();
+    const done = vi.fn();
+    const second = instance.syncOfflineAssets().then(done);
+    await Promise.resolve();
+    expect(fetchToken).toHaveBeenCalledOnce();
+    expect(done).not.toHaveBeenCalled();
+    gate.resolve(token);
+    await Promise.all([first, second]);
+    expect(done).toHaveBeenCalledOnce();
+    expect(instance.syncingOfflineAssets).toBe(false);
+  });
+
+  it("fetches paid offline access even if a trial refresh is still pending", async () => {
+    const instance = await prepareOffline("upgrade_");
+    const old = instance.cache.getOfflineToken();
+    const gate = deferred();
+    const fetchToken = vi.spyOn(instance, "getOfflineToken").mockReturnValueOnce(gate.promise);
+    const trialRefresh = instance.syncOfflineAssets();
+    await Promise.resolve();
+    expect(fetchToken).toHaveBeenCalledOnce();
+    const paid = "LS-PAID-REPLACEMENT";
+    await instance.activate(paid, { deviceId: mockData.deviceId });
+    expect(fetchToken).toHaveBeenCalledTimes(2);
+    await instance.syncOfflineAssets();
+    expect(instance.cache.getOfflineToken()?.token.license_key).toBe(paid);
+    gate.resolve(old);
+    await trialRefresh;
+    expect(instance.cache.getOfflineToken()?.token.license_key).toBe(paid);
+    await expect(instance.verifyCachedOffline()).resolves.toMatchObject({ valid: true, offline: true });
+  });
+
+  it("does not apply an old offline-token refresh failure to a replacement activation", async () => {
+    const instance = create();
+    await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+    const gate = deferred();
+    vi.spyOn(instance, "getOfflineToken").mockReturnValueOnce(gate.promise);
+    const refresh = instance.syncOfflineAssets();
+    vi.spyOn(instance, "apiCall").mockResolvedValueOnce({
+      ...mockActivationResponse, license_key: "LS-REPLACEMENT",
+      license: { ...mockLicenseObject, key: "LS-REPLACEMENT" },
+    });
+    await instance.activate("LS-REPLACEMENT", { deviceId: mockData.deviceId });
+    gate.resolve(Promise.reject(new APIError("Old activation", 422, { error: { code: "license_revoked" } })));
+    await refresh;
+    expect(instance.getStatus().status).toBe("active");
+    expect(instance.hasEntitlement("pro")).toBe(true);
+  });
+
   // Cross-SDK contract (licenseseat-swift #26): an authoritative denial is never
   // overridden by the offline grant, not by a later outage and not after a reload.
   describe.each([
+    [200, "device_not_activated"],
+    [200, "seat_limit_exceeded"],
     [200, "not_entitled"],
     [200, "version_not_entitled"],
     [200, "product_mismatch"],
@@ -504,30 +791,185 @@ describe("SDK lifecycle security", () => {
     expect(unrelated.getStatus().status).toBe("active");
   });
 
-  it("treats the server's 404 for an activation that is already gone as a deactivation", async () => {
-    // What the server sends when the device's activation was already removed
-    // (for example from the dashboard): the generic `not_found`, never
-    // `activation_not_found`.
-    const instance = create({ storagePrefix: "server_gone_" });
+  it.each([
+    [404, { error: "Already gone", reason_code: "activation_not_found" }],
+    [410, { code: "activation_not_found" }],
+    [422, { error: "Already gone", reason_code: "already_deactivated" }],
+    [422, { error: { code: "revoked" } }],
+    [422, { code: "license_expired", message: "Expired" }],
+    [422, { error: { code: "expired", message: "Expired" }, code: "expired", message: "Expired", errors: [] }],
+  ])("still honors an unambiguous HTTP %s deactivation code", async (status, data) => {
+    const instance = create({ storagePrefix: "prior_api_" });
     await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
     server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
-      HttpResponse.json({
-        error: { code: "not_found", message: "Activation not found." },
-      }, { status: 404 })
+      HttpResponse.json(data, { status })
     ));
+    await expect(instance.deactivate()).resolves.toMatchObject({ already_deactivated: true });
+    expect(instance.cache.getLicense()).toBeNull();
+  });
 
-    await expect(instance.deactivate()).resolves.toMatchObject({ object: "deactivation" });
-    expect(instance.getStatus().status).toBe("inactive");
-
-    const generic = create({ storagePrefix: "generic_not_found_" });
-    await generic.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+  it.each([
+    ["the dedicated code", { code: "activation_not_found", message: "No activation remains." }],
+    ["the dedicated code without a message", { code: "activation_not_found" }],
+    ["the exact legacy receipt", { code: "not_found", message: "Activation not found." }],
+  ])("completes deactivation on HTTP 404 with %s", async (_label, error) => {
+    const instance = await prepareOffline("server_gone_");
+    const success = vi.fn();
+    instance.on("deactivation:success", success);
     server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
-      HttpResponse.json({
-        error: { code: "not_found", message: "Resource not found." },
-      }, { status: 404 })
+      HttpResponse.json({ error }, { status: 404 })
     ));
-    await expect(generic.deactivate()).rejects.toMatchObject({ status: 404 });
-    expect(generic.getStatus().status).toBe("active");
+
+    const receipt = await instance.deactivate();
+    expect(receipt).toMatchObject({
+      object: "deactivation",
+      activation_id: mockActivationResponse.id,
+      already_deactivated: true,
+    });
+    expect(success).toHaveBeenCalledOnce();
+    expect(success).toHaveBeenCalledWith(receipt);
+    expect(instance.getStatus().status).toBe("inactive");
+    expect(instance.hasEntitlement("pro")).toBe(false);
+    expect(instance.cache.getLicense()).toBeNull();
+    expect(instance.cache.getOfflineToken()).toBeNull();
+  });
+
+  it.each([
+    [404, "license_not_found", "License not found."],
+    [404, "tenant_not_found", "Activation not found."],
+    [404, "not_found", "Resource not found."],
+    [404, "not_found", "Activation not found"],
+    [404, "not_found", "Activation not found. "],
+    [404, "not_found", "activation not found."],
+    [404, "ACTIVATION_NOT_FOUND", "Activation not found."],
+    [410, "not_found", "Activation not found."],
+    [410, "gone", "Route retired"],
+    [422, "activation_not_found", "Activation not found."],
+  ])("retains the activation for an unrelated %s %s response (%s)", async (status, code, message) => {
+    const instance = await prepareOffline("keep_activation_");
+    const license = instance.cache.getLicense();
+    const token = instance.cache.getOfflineToken();
+    const success = vi.fn();
+    instance.on("deactivation:success", success);
+    server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
+      HttpResponse.json({ error: { code, message } }, { status })
+    ));
+    await expect(instance.deactivate()).rejects.toMatchObject({ status });
+    expect(success).not.toHaveBeenCalled();
+    expect(instance.getStatus().status).toBe("active");
+    expect(instance.hasEntitlement("pro")).toBe(true);
+    expect(instance.cache.getLicense()).toEqual(license);
+    expect(instance.cache.getOfflineToken()).toEqual(token);
+  });
+
+  it.each([
+    ["an uncoded 404", { error: { message: "Activation not found." } }],
+    ["a flat generic code", { code: "not_found", message: "Activation not found." }],
+    ["a conflicting error list", {
+      error: { code: "not_found", message: "Activation not found." },
+      errors: [{ code: "product_not_found" }],
+    }],
+    ["a conflicting top-level code", {
+      error: { code: "activation_not_found" }, code: "product_not_found",
+    }],
+    ["an unrelated nested error with a fallback code", {
+      error: { message: "Route not found." }, reason_code: "activation_not_found",
+    }],
+  ])("keeps local state on %s during deactivation", async (_label, data) => {
+    const instance = await prepareOffline("keep_malformed_");
+    server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
+      HttpResponse.json(data, { status: 404 })
+    ));
+    await expect(instance.deactivate()).rejects.toMatchObject({ status: 404 });
+    expect(instance.hasEntitlement("pro")).toBe(true);
+    expect(instance.cache.getLicense()).not.toBeNull();
+    expect(instance.cache.getOfflineToken()).not.toBeNull();
+  });
+
+  it.each([
+    [404, "activation_not_found"],
+    [410, "already_deactivated"],
+    [422, "revoked"],
+  ])("rejects conflicting HTTP %s deactivation receipts for %s", async (status, code) => {
+    const instance = await prepareOffline("ambiguous_activation_");
+    const license = instance.cache.getLicense();
+    const token = instance.cache.getOfflineToken();
+    const error = { code, message: "Removed" };
+    const errors = [{ code, detail: "Removed" }, { code: "tenant_not_found", detail: "Wrong tenant" }];
+    for (const body of [
+      { error, message: "Wrong tenant" },
+      { error, code: "tenant_not_found" },
+      { error, reason_code: "tenant_not_found" },
+      { error, errors },
+      { code, errors },
+      { errors },
+    ]) {
+      server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
+        HttpResponse.json(body, { status })
+      ));
+      await expect(instance.deactivate()).rejects.toMatchObject({ status });
+      expect(instance.hasEntitlement("pro")).toBe(true);
+      expect(instance.cache.getLicense()).toEqual(license);
+      expect(instance.cache.getOfflineToken()).toEqual(token);
+    }
+  });
+
+  it.each(["activation_not_found", "not_found"])(
+    "keeps a replacement activation after a delayed %s deactivation receipt",
+    async (code) => {
+      const instance = create({ storagePrefix: "new_activation_" });
+      await instance.activate(mockData.validLicenseKey, { deviceId: mockData.deviceId });
+      const response = deferred();
+      server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, async () => {
+        await response.promise;
+        return HttpResponse.json({ error: { code, message: "Activation not found." } }, { status: 404 });
+      }));
+      const old = instance.deactivate();
+      const replacement = await instance.activate("replacement-license", { deviceId: mockData.deviceId });
+      response.resolve();
+      await expect(old).rejects.toMatchObject({ status: 404 });
+      expect(instance.cache.getLicense().license_key).toBe(replacement.license_key);
+      expect(instance.hasEntitlement("pro")).toBe(true);
+    }
+  );
+
+  it.each([
+    ["an error object", { error: { code: "activation_not_found", message: "Activation not found." } }],
+    ["an errors list", { errors: [{ code: "tenant_not_found" }] }],
+    ["a null error", { error: null }],
+    ["an empty errors list", { errors: [] }],
+  ])("rejects an HTTP 200 deactivation receipt containing %s", async (_label, fields) => {
+    const instance = await prepareOffline("mixed_success_");
+    const license = instance.cache.getLicense();
+    const token = instance.cache.getOfflineToken();
+    const success = vi.fn();
+    const failure = vi.fn();
+    instance.on("deactivation:success", success);
+    instance.on("deactivation:error", failure);
+    server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
+      HttpResponse.json({ ...mockDeactivationResponse, ...fields }, { status: 200 })
+    ));
+
+    await expect(instance.deactivate()).rejects.toThrow("Invalid deactivation response");
+    expect(failure).toHaveBeenCalledOnce();
+    expect(success).not.toHaveBeenCalled();
+    expect(instance.getStatus().status).toBe("active");
+    expect(instance.hasEntitlement("pro")).toBe(true);
+    expect(instance.cache.getLicense()).toEqual(license);
+    expect(instance.cache.getOfflineToken()).toEqual(token);
+  });
+
+  it("preserves nested metadata on a successful deactivation receipt", async () => {
+    const instance = await prepareOffline("success_metadata_");
+    const receipt = { ...mockDeactivationResponse, metadata: { error: null, errors: [], source: "dashboard" } };
+    server.use(http.post(`${API_BASE}/products/:slug/licenses/deactivate`, () =>
+      HttpResponse.json(receipt, { status: 200 })
+    ));
+
+    await expect(instance.deactivate()).resolves.toEqual(receipt);
+    expect(instance.cache.getLicense()).toBeNull();
+    expect(instance.cache.getOfflineToken()).toBeNull();
+    expect(instance.hasEntitlement("pro")).toBe(false);
   });
 
   it("rejects a deactivation response for a different activation", async () => {

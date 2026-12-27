@@ -13,7 +13,7 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [18, 20, 22]
+        node-version: [20, 22, 24]
 
     steps:
       - name: Checkout repository
@@ -32,11 +32,11 @@ jobs:
         run: npm test
 
       - name: Run tests with coverage
-        if: matrix.node-version == 20
+        if: matrix.node-version == 22
         run: npm run test:coverage
 
       - name: Upload coverage report
-        if: matrix.node-version == 20
+        if: matrix.node-version == 22
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
@@ -55,23 +55,33 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Build JavaScript bundle
-        run: npm run build:js
-
-      - name: Build TypeScript declarations
-        run: npm run build:types
+      - name: Build npm, browser and TypeScript artifacts
+        run: npm run build
 
       - name: Verify build artifacts
         run: |
           test -f dist/index.js || (echo "dist/index.js not found" && exit 1)
+          test -f dist/index.bundled.js || (echo "dist/index.bundled.js not found" && exit 1)
           test -f dist/types/index.d.ts || (echo "dist/types/index.d.ts not found" && exit 1)
           echo "Build artifacts verified successfully"
+
+      # jsdom and Vitest need a newer build toolchain. The distributed SDK
+      # still supports Node 18. Verify the actual bundle on the oldest runtime.
+      - name: Set up Node.js 18
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 18
+
+      - name: Test the built SDK on Node.js 18
+        run: |
+          node tests/node-runtime.mjs
+          node tests/node-runtime.mjs --browser-bundle
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -91,7 +101,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Install dependencies

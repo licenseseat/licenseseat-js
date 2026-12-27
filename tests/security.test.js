@@ -256,6 +256,15 @@ describe("configuration and identifiers", () => {
 describe("online response validation", () => {
   const context = { licenseKey: LICENSE_KEY, productSlug: PRODUCT_SLUG, fingerprint: FINGERPRINT };
 
+  it("retains optional update version bounds and rejects malformed values", () => {
+    const response = activationResponse();
+    const updates = { key: "updates", minimum_version: "3.2", below_version: "4" };
+    response.license.active_entitlements = [updates];
+    expect(validateActivationResponse(response, context).license.active_entitlements[0]).toMatchObject(updates);
+    updates.minimum_version = 3;
+    expect(() => validateActivationResponse(response, context)).toThrow(/minimum_version/);
+  });
+
   it("validates and normalizes activation, validation, heartbeat, and deactivation responses", () => {
     const activation = validateActivationResponse(activationResponse(), context);
     expect(activation.device_id).toBe(FINGERPRINT);
@@ -351,6 +360,31 @@ describe("online response validation", () => {
     }), context)).toThrow("Duplicate entitlement");
   });
 
+  it.each([
+    [{ object: "license" }, "activation is invalid"],
+    [{ license_key: "LS-OTHER" }, "license identity"],
+    [{ fingerprint: "another-device-123" }, "device identity"],
+    [{ deactivated_at: NOW_ISO }, "deactivated"],
+  ])("rejects a stale or unrelated validation activation %#", (overrides, reason) => {
+    expect(() => validateValidationResponse({
+      object: "validation_result", valid: true, license: licenseObject(),
+      activation: activationResponse(overrides),
+    }, context)).toThrow(reason);
+  });
+
+  it.each([
+    [{ mode: "invalid" }, "mode"],
+    [{ seat_limit: 0 }, "seat_limit"],
+    [{ active_seats: -1 }, "active_seats"],
+    [{ active_entitlements: [null] }, "Entitlement"],
+    [{ active_entitlements: "pro" }, "entitlements"],
+    [{ product: null }, "product identity"],
+  ])("rejects an incomplete license while validating a seat %#", (change, reason) => {
+    expect(() => validateValidationResponse({
+      object: "validation_result", valid: true, license: licenseObject(change),
+    }, context)).toThrow(reason);
+  });
+
   it("validates immutable signing-key identities", () => {
     const response = {
       object: "signing_key",
@@ -406,12 +440,26 @@ describe("offline-token trust boundary", () => {
     [{ iat: Math.floor(NOW / 1000) + 600, nbf: Math.floor(NOW / 1000) + 600 }, {}, "not yet valid"],
     [{ exp: Math.floor(NOW / 1000) - 1 }, {}, "time claims are inconsistent"],
     [{ entitlements: [{ key: "pro", expires_at: null }, { key: "pro", expires_at: null }] }, {}, "duplicate"],
+    [{ iat: Math.floor(NOW / 1000) - 7 * 86_400 }, {}, "grace period"],
+    [{ seat_limit: 0 }, {}, "seat limit"],
+    [{ license_expires_at: Math.floor(NOW / 1000) }, {}, "expiry"],
+    [{ entitlements: [null] }, {}, "entitlement"],
+    [{ entitlements: "updates" }, {}, "entitlements"],
+    [{ entitlements: [{ key: "ocr", expires_at: 1 }] }, {}, "expiry"],
     [{ unexpected: true }, {}, "unsupported fields"],
     [{}, { maxOfflineDays: 0 }, "disabled by local policy"],
     [{ iat: Math.floor(NOW / 1000) - 10 * 86_400 }, {}, "grace period"],
   ])("rejects invalid or mismatched offline claims %#", (claims, context, message) => {
     const envelope = validateOfflineEnvelope(offlineToken(claims));
     expect(() => validateOfflineClaims(envelope, { ...OFFLINE_CONTEXT, ...context })).toThrow(message);
+  });
+
+  it("preserves the independent license and offline deadlines", () => {
+    const end = Math.floor(NOW / 1000) + 60;
+    const envelope = validateOfflineEnvelope(offlineToken({ license_expires_at: end }));
+    const result = validateOfflineClaims(envelope, OFFLINE_CONTEXT);
+    expect(Date.parse(result.license.expires_at)).toBe(end * 1000);
+    expect(Date.parse(result.offline_expires_at)).toBe(envelope.token.exp * 1000);
   });
 
   // Validity windows are half-open [nbf, exp): nbf == exp is never valid, even
@@ -438,6 +486,12 @@ describe("bounded API parsing and redaction", () => {
   it("strictly parses API JSON", () => {
     expect(parseApiJson('{"ok":true}')).toEqual({ ok: true });
     expect(() => parseApiJson('{"ok":true,"ok":false}')).toThrow("Duplicate JSON");
+  });
+
+  it("bounds UTF-8 bytes when a fetch adapter lacks streaming support", async () => {
+    const response = { headers: new Headers(), text: async () => "éé" };
+    await expect(readBoundedResponseText(response, 4)).resolves.toBe("éé");
+    await expect(readBoundedResponseText(response, 3)).rejects.toThrow("size limit");
   });
 
   it("redacts secret fields, embedded secret values, errors, cycles, and excessive depth", () => {

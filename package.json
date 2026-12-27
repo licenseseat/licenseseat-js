@@ -1,6 +1,6 @@
 {
   "name": "@licenseseat/js",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Official JavaScript SDK for LicenseSeat – simple, secure software licensing.",
   "main": "dist/index.js",
   "module": "dist/index.js",
@@ -18,18 +18,18 @@
   "type": "module",
   "sideEffects": false,
   "scripts": {
-    "build": "npm run build:js && npm run build:types",
+    "build": "npm run build:js && npm run build:bundle && npm run build:types",
     "build:js": "esbuild src/index.js --bundle --format=esm --outfile=dist/index.js --external:@noble/ed25519 --external:@noble/hashes --external:canonical-json",
-    "build:bundle": "esbuild src/index.js --bundle --format=esm --outfile=dist/index.bundled.js",
+    "build:bundle": "node scripts/build-browser.mjs",
     "build:types": "tsc --project tsconfig.json",
-    "build:iife": "esbuild src/index.js --bundle --format=iife --global-name=LicenseSeat --outfile=dist/index.global.js",
+    "build:iife": "node scripts/build-browser.mjs --iife",
     "dev": "esbuild src/index.js --bundle --format=esm --outfile=dist/index.js --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "lint": "eslint src/ tests/ vitest.config.js eslint.config.js",
-    "prepublishOnly": "npm run build"
+    "lint": "eslint src/ tests/ scripts/ vitest.config.js eslint.config.js",
+    "prepack": "npm run build"
   },
   "keywords": [
     "licensing",
@@ -64,15 +64,15 @@
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@types/node": "^25.0.9",
-    "@vitest/coverage-v8": "^3.2.6",
+    "@vitest/coverage-v8": "^4.1.12",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
     "globals": "^16.4.0",
-    "jsdom": "^24.1.3",
+    "jsdom": "^29.1.1",
     "msw": "^2.3.0",
     "typescript": "^5.4.0",
-    "vite": "^6.4.3",
-    "vitest": "^3.2.6"
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12"
   },
   "dependencies": {
     "@noble/ed25519": "^2.3.0",
