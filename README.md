@@ -25,22 +25,33 @@ The official JavaScript/TypeScript SDK for [LicenseSeat](https://licenseseat.com
 
 ## Installation
 
-Use the [GitHub 0.7.0 release](https://github.com/licenseseat/licenseseat-js/releases/tag/v0.7.0)
-for the examples below. The [npm registry](https://www.npmjs.com/package/@licenseseat/js)
-served 0.5.0 when this release shipped. Named TypeScript imports require
-0.6.1 or later.
-
-In your project, run these commands together with curl and shasum.
-Installation stops if the download fails or the SHA-256 checksum differs.
+For an exact copy of 0.7.1, use the [GitHub archive](#install-from-the-github-release)
+below. If you prefer npm, check that your registry already has that version.
 
 ```bash
-curl -fL https://github.com/licenseseat/licenseseat-js/releases/download/v0.7.0/licenseseat-js-0.7.0.tgz -o licenseseat-js-0.7.0.tgz &&
-  printf '%s  %s\n' 55a9922c40c449f6a41e66be8220d593208c4063c2b5502a6f392f68dc3f7948 licenseseat-js-0.7.0.tgz | shasum -a 256 -c - &&
-  npm install ./licenseseat-js-0.7.0.tgz
+npm view @licenseseat/js@0.7.1 version && npm install --save-exact @licenseseat/js@0.7.1
 ```
 
-Commit the lockfile and keep the verified archive at the same relative
-path for clean installs and CI. The import name stays `@licenseseat/js`.
+If the lookup reports a missing version, use the archive instead.
+Commit the lockfile. It pins the exact archive and its integrity hash for
+clean installs and CI. Named TypeScript imports require 0.6.1 or later.
+
+### Install from the GitHub release
+
+The SDK is attached to the [GitHub 0.7.1 release](https://github.com/licenseseat/licenseseat-js/releases/tag/v0.7.1)
+with a SHA-256 checksum file. In your project, run these commands together
+with curl and shasum. Installation stops if a download fails or the
+checksum differs.
+
+```bash
+curl -fLO https://github.com/licenseseat/licenseseat-js/releases/download/v0.7.1/licenseseat-js-0.7.1.tgz &&
+  curl -fLO https://github.com/licenseseat/licenseseat-js/releases/download/v0.7.1/licenseseat-js-0.7.1.tgz.sha256 &&
+  shasum -a 256 -c licenseseat-js-0.7.1.tgz.sha256 &&
+  npm install ./licenseseat-js-0.7.1.tgz
+```
+
+Keep the verified archive at the same relative path for clean installs and
+CI. The import name stays `@licenseseat/js`.
 
 ### Standalone browser module
 
@@ -50,12 +61,12 @@ or import map.
 
 ```bash
 mkdir -p public/vendor/licenseseat
-cp node_modules/@licenseseat/js/dist/index.bundled.js public/vendor/licenseseat/0.7.0.js
+cp node_modules/@licenseseat/js/dist/index.bundled.js public/vendor/licenseseat/0.7.1.js
 ```
 
 ```html
 <script type="module">
-  import LicenseSeat from '/vendor/licenseseat/0.7.0.js';
+  import LicenseSeat from '/vendor/licenseseat/0.7.1.js';
 
   const sdk = new LicenseSeat({
     apiKey: 'your-api-key',
@@ -622,9 +633,12 @@ Load the signing key ID and matching Base64 public key from trusted app
 configuration before constructing the SDK.
 
 ```javascript
-const sdk = new LicenseSeat({
-  apiKey: 'your-key',
+import LicenseSeat, { LicenseCache } from '@licenseseat/js';
+
+export const sdk = new LicenseSeat({
+  apiKey: 'pk_live_your_publishable_key',
   productSlug: 'your-product',
+  autoInitialize: false,
   offlineFallbackEnabled: true,  // Enable offline fallback
   maxOfflineDays: 7,             // Allow at most 7 days offline
   signingPublicKeys: {
@@ -632,13 +646,20 @@ const sdk = new LicenseSeat({
   }
 });
 
-// After activation, offline assets are automatically synced
-await sdk.activate('LICENSE-KEY');
+// Call only when the user submits a license key. Offline assets then sync
+// in the background.
+export async function activateLicense(licenseKey, options = {}) {
+  await sdk.activate(licenseKey, options);
+}
 
-// Require a valid cached decision before granting offline access.
-const result = await sdk.validateLicense('LICENSE-KEY');
-if (result.valid && result.offline) {
-  console.log('Validated offline');
+// Call on startup. This never activates or takes a seat. If the network is
+// down, a valid signed token returns a result with offline: true. A denial
+// returns valid: false. Any other failure rejects and grants no access.
+export async function restoreLicense() {
+  const saved = new LicenseCache().getLicense();
+  if (!saved) return false;
+  const result = await sdk.validateLicense(saved.license_key, { deviceId: saved.device_id });
+  return result.valid;
 }
 ```
 
@@ -668,10 +689,15 @@ Listen before activation for `offlineToken:ready`. It means the SDK read the cur
 sdk.on('offlineToken:ready', ({ exp }) => {
   console.log('Cached offline token expires at', new Date(exp * 1000));
 });
-await sdk.activate('LICENSE-KEY');
-await sdk.syncOfflineAssets();
-const offline = await sdk.verifyCachedOffline();
-if (!offline.valid) console.log('Offline access unavailable:', offline.code);
+
+// Call only when the user submits a license key.
+export async function activateForOffline(licenseKey, options = {}) {
+  await sdk.activate(licenseKey, options);
+  await sdk.syncOfflineAssets();
+  const offline = await sdk.verifyCachedOffline();
+  if (!offline.valid) console.log('Offline access unavailable:', offline.code);
+  return offline.valid;
+}
 ```
 
 #### `sdk.getOfflineToken()`
@@ -767,7 +793,7 @@ Telemetry is **enabled by default** and can be disabled at any time.
 | Field                | Type     | Example                | Description                                      |
 | -------------------- | -------- | ---------------------- | ------------------------------------------------ |
 | `sdk_name`           | `string` | `"js"`                 | Always `"js"` for this SDK                       |
-| `sdk_version`        | `string` | `"0.7.0"`              | SDK version                                      |
+| `sdk_version`        | `string` | `"0.7.1"`              | SDK version                                      |
 | `os_name`            | `string` | `"macOS"`              | Operating system name                            |
 | `os_version`         | `string` | `"14.2.1"`             | Operating system version                         |
 | `platform`           | `string` | `"browser"`            | Runtime platform (`browser`, `node`, `electron`, `react-native`, `deno`, `bun`) |
@@ -1066,7 +1092,7 @@ Use the self-hosted standalone ES module from the installation step.
 </head>
 <body>
   <script type="module">
-    import LicenseSeat from '/vendor/licenseseat/0.7.0.js';
+    import LicenseSeat from '/vendor/licenseseat/0.7.1.js';
 
     const sdk = new LicenseSeat({
       apiKey: 'pk_live_your_publishable_key',
@@ -1153,7 +1179,7 @@ activate or release a seat. Use only a disposable test product and license.
   Use a scoped publishable key.
 - `test-live.html` loads an unversioned registry-backed CDN module, saves
   inputs and clears browser storage for its origin. Keep it on an isolated
-  test origin. Use the self-hosted browser example above to check 0.7.0.
+  test origin. Use the self-hosted browser example above to check 0.7.1.
 
 ### Project Structure
 
@@ -1256,9 +1282,15 @@ This ensures:
 
 ### CDN Distribution
 
-Registry-backed CDNs cannot provide 0.7.0 until it is published on npm.
-For this release, self-host the verified standalone module as shown in
-[Installation](#installation).
+Self-host the standalone module as shown in [Installation](#installation)
+when you can. These CDN links only work after npm carries 0.7.1 and the CDN
+has synced. Verify the pinned link before using it. Until then, serve the
+bundle from the GitHub archive.
+
+| CDN          | URL                                                                        |
+| ------------ | -------------------------------------------------------------------------- |
+| **unpkg**    | `https://unpkg.com/@licenseseat/js@0.7.1/dist/index.bundled.js`            |
+| **jsDelivr** | `https://cdn.jsdelivr.net/npm/@licenseseat/js@0.7.1/dist/index.bundled.js` |
 
 ### Self-Hosting
 

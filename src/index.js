@@ -5,7 +5,7 @@
  * for apps, games, and plugins.
  *
  * @module @licenseseat/js
- * @version 0.7.0
+ * @version 0.7.1
  *
  * @example
  * ```js
@@ -17,7 +17,8 @@
  *   debug: true
  * });
  *
- * // Activate a license
+ * // Call only when the user submits a license key, never on startup.
+ * // On startup, validate the saved license instead (see the README).
  * await sdk.activate('LICENSE-KEY-HERE');
  *
  * // Check entitlements

@@ -59,7 +59,7 @@ import {
  * SDK version constant
  * @type {string}
  */
-export const SDK_VERSION = "0.7.0";
+export const SDK_VERSION = "0.7.1";
 
 /**
  * Default configuration values
@@ -209,7 +209,8 @@ function normalizeOperationOptions(value, allowed, name) {
  *   debug: true
  * });
  *
- * // Activate a license
+ * // Call only when the user submits a license key, never on startup.
+ * // On startup, validate the saved license instead (see the README).
  * await sdk.activate('LICENSE-KEY-HERE');
  *
  * // Check entitlements

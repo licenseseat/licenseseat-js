@@ -8,6 +8,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-28
+
+### Documentation
+
+- **Check your startup code if you copied an earlier example.** The Quick Start packaged with 0.7.0 and earlier releases called `activate()` when the module loaded. An app that copied it asks for an activation on every launch and can take back a seat that was released elsewhere. Call `activate()` only when the user submits a license key. On startup, validate the saved license instead. The packaged README now shows separate restore and activation functions, including for offline use.
+- Install instructions cover npm and the checksum-verified GitHub archive.
+- Corrected when automatic heartbeats start and which heartbeat calls can reject.
+
+The licensing behavior, exports, TypeScript types and dependencies are unchanged from 0.7.0. The code differs only in the reported SDK version and in documentation comments.
+
 ## [0.7.0] - 2026-12-27
 
 ### Changed
